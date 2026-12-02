@@ -6,7 +6,7 @@ import { InputSideComponent } from '../calculator/shared/input-side/input-side.c
 import { NumberComponent } from '../calculator/shared/number/number.component';
 import { OutputSideComponent } from '../calculator/shared/output-side/output-side.component';
 import { ADDONS, Addons } from './addons';
-import { alternatorFe, chargeTicks, ELECTRIC_MOTOR, LIQUID_BURNER_FUELS, OPERATIONS_PER_MINUTE, rollingTicks } from './kinetics';
+import { alternatorFe, chargeTicks, ELECTRIC_MOTOR, OPERATIONS_PER_MINUTE, rollingTicks } from './kinetics';
 import { expectedYield, itemName, loadCatalog, type Recipe } from './recipes';
 
 @Component({
@@ -19,14 +19,12 @@ export class AdditionCalculatorComponent implements OnInit {
   private readonly addons = inject(Addons);
   readonly source = ADDONS[1].url;
   readonly itemName = itemName;
-  readonly burnerOptions = LIQUID_BURNER_FUELS.map(fuel => itemName(fuel.item));
   readonly alternatorFe = alternatorFe;
 
   rpm = 256;
   availableFe = 2000;
   blocks = 1;
   load = 1000;
-  fuelIndex = 0;
   recipeIndex = 0;
   recipes: Recipe[] = [];
   labels: string[] = [];
@@ -54,8 +52,6 @@ export class AdditionCalculatorComponent implements OnInit {
     return { ticks, output: OPERATIONS_PER_MINUTE / ticks * expectedYield(recipe, recipe.outputs[0].item) };
   }
 
-  get fuel() { return LIQUID_BURNER_FUELS[this.fuelIndex] ?? LIQUID_BURNER_FUELS[0]; }
-  get fuelRate() { return 1000 * OPERATIONS_PER_MINUTE / this.fuel.ticks; }
   get alternatorStress() { return ELECTRIC_MOTOR.su * this.rpm / ELECTRIC_MOTOR.rpm; }
   get pumpDemand() { return this.rpm ? Math.max(1, Math.round(120 * this.rpm / 256)) : 0; }
   get capacity() { return 2_000_000 * this.blocks; }

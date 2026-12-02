@@ -1,6 +1,6 @@
 import { Component, computed, inject } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink, RouterLinkActive } from '@angular/router';
-import { ADDITION_TABS, GENERATOR_TABS, TAB_GROUPS } from '../create/calculator-tabs';
+import { ADDITION_TABS, TAB_GROUPS } from '../create/calculator-tabs';
 import { ADDONS, Addons, type AddonId } from '../create/addons';
 import { TooltipDirective } from '../tooltip';
 
@@ -17,10 +17,7 @@ export class HeaderComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   readonly groups = computed(() => TAB_GROUPS.map(group => {
-    const tabs = group.tabs.filter(tab => {
-      const addon = GENERATOR_TABS.find(generator => generator.id === tab.id)?.addon;
-      return !addon || this.selection.has(addon);
-    });
+    const tabs = group.tabs.filter(({ addon }) => !addon || this.selection.has(addon));
     return { ...group, tabs: [...tabs, ...ADDITION_TABS.filter(tab => tab.group === group.id && this.selection.has('createaddition'))] };
   }));
 

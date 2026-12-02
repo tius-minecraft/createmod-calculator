@@ -34,18 +34,6 @@
         }
       </app-output-side>
     }
-    @case ('liquid-blaze-burner') {
-      <app-input-side>
-        <app-enum id="fuel" [values]="burnerOptions" [(value)]="fuelIndex">Fuel</app-enum>
-      </app-input-side>
-      <app-output-side>
-        <div class="tool-metrics">
-          <div><span>Heat</span><strong>{{ fuel.heat }}</strong></div>
-          <div><span>Per burner for continuous heat</span><strong>{{ fuelRate | number }} <small>mB/min</small></strong></div>
-        </div>
-        <p>Fit a Straw to a Blaze Burner and feed it by pipe. It consumes 100 mB per refill and gets one tenth of the listed burn ticks per bucket. The default fluid buffer holds 1,000 mB.</p>
-      </app-output-side>
-    }
     @case ('alternator') {
       <app-input-side>
         <app-number id="rpm" [min]="0" [max]="256" [(value)]="rpm">Input RPM</app-number>

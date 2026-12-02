@@ -1,0 +1,41 @@
+<main class="workbench workshop">
+  @if (liquid) {
+    <app-input-side>
+      <app-enum id="fuel" [values]="fuelOptions" [(value)]="fuelIndex">Fuel</app-enum>
+    </app-input-side>
+  }
+  <app-output-side>
+    @if (liquid) {
+      <div class="tool-metrics">
+        <div><span>Heat</span><strong>{{ fuel.heat }}</strong></div>
+        <div><span>Per burner for continuous heat</span><strong>{{ fuelRate | number }} <small>mB/min</small></strong></div>
+      </div>
+      <p>Fit a Straw to a Blaze Burner and feed it through a pipe. The burner consumes 100 mB at a time and holds up to 1,000 mB by default.</p>
+    }
+
+    <section class="tool-panel">
+      <h2>Heat states</h2>
+      <table>
+        <thead><tr><th scope="col">State</th><th scope="col">Boiler heat</th><th scope="col">Fuel</th></tr></thead>
+        <tbody>
+          @for (state of states; track state.name) {
+            <tr>
+              <th scope="row">
+                <span class="machine-label">
+                  <img class="burner-state-icon" [src]="stateIcon(state.suffix)" width="48" height="48" alt="">
+                  {{ state.name }}
+                </span>
+              </th>
+              <td>{{ state.heat }}</td>
+              <td>{{ liquid ? state.liquidFuel : state.fuel }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+      <p>A captured Blaze provides passive heat once its fuel is spent. A purely passive boiler with at least four tank blocks and 10 mB/tick of water supplies 16 RPM and 2,048 SU total to its <a routerLink="/steam-engine">Steam Engines</a>.</p>
+      <p>Heated and Superheated burners run recipes that require heat. Recipes that require superheating need the Superheated state.
+        @if (!liquid) { One Blaze Cake lasts 3,200 ticks in that state (160 seconds at 20 TPS), followed by normal heating. }
+      </p>
+    </section>
+  </app-output-side>
+</main>

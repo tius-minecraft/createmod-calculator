@@ -27,7 +27,6 @@ BASE_TABS = {
 ADDITION_TABS = {
     "rolling-mill": "createaddition:item/rolling_mill",
     "tesla-coil": "createaddition:item/tesla_coil",
-    "liquid-blaze-burner": "createaddition:block/liquid_blaze_burner/block",
     "alternator": "createaddition:item/alternator",
     "electric-pump": "createaddition:item/electric_pump",
     "modular-accumulator": "createaddition:item/modular_accumulator",
@@ -36,6 +35,38 @@ ADDITION_TABS = {
 AERONAUTICS_TABS = {
     "portable-engine": "simulated:item/red_portable_engine",
 }
+BURNER_STATES = {
+    "-passive": "inert",
+    "": "idle",
+    "-superheated": "super",
+}
+BURNERS = {
+    "create:blaze_burner": "blaze-burner",
+    "createaddition:liquid_blaze_burner": "liquid-blaze-burner",
+}
+BURNER_VIEW = {"rotation": (25, 205, 0)}
+
+
+def burner_surfaces(renderer, item, head):
+    base = "create:block/blaze_burner/"
+    liquid = item == "createaddition:liquid_blaze_burner"
+    cage = "createaddition:block/liquid_blaze_burner/block" if liquid else base + "block"
+    yield from renderer.model_surfaces(renderer.model(cage))
+    yield from renderer.model_surfaces(renderer.model(base + "blaze/" + head))
+
+    # Freeze the in-world renderer with no block above and at the midpoint of the bobbing motion.
+    if head != "inert":
+        prefix = "superheated_" if head == "super" else ""
+        for rods, height in (("rods_small", 2), ("rods_large", -3)):
+            for points, *surface in renderer.model_surfaces(renderer.model(base + prefix + rods)):
+                yield points + (0, height, 0), *surface
+
+    if liquid:
+        # The add-on equips its own hat, rotated 180 degrees and centered over the shared head.
+        scale, height = (0.75, 10) if head == "inert" else (1, 12)
+        hat = renderer.model("createaddition:entity/liquid_hat")
+        for points, *surface in renderer.model_surfaces(hat):
+            yield points * (-scale, scale, -scale) + (8, height, 8), *surface
 
 
 def models_in(jar, namespaces):
@@ -104,9 +135,17 @@ def main():
             return None
 
         renderer = ItemRenderer(read)
+        burners = {item: icon for item, icon in BURNERS.items()
+                   if item.startswith("create:") or args.createaddition}
+        materials.update(burners)
+
+        def burner(item, head, size):
+            return renderer.render_geometry(burner_surfaces(renderer, item, head), size, item, BURNER_VIEW)
 
         @lru_cache(maxsize=None)
         def sprite(item):
+            if item in burners:
+                return burner(item, "idle", TILE)
             if item.startswith("fluid:"):
                 namespace, name = resource(item.removeprefix("fluid:"))
                 bottle = "minecraft:potion" if name == "potion" else f"{namespace}:{name}_bucket"
@@ -142,6 +181,9 @@ def main():
             if image is None:
                 raise ValueError(f"No rendered icon for {model}")
             image.save(ICONS / (icon + ".png"), optimize=True)
+        for item, icon in burners.items():
+            for suffix, head in BURNER_STATES.items():
+                burner(item, head, ICON_SIZE).save(ICONS / (icon + suffix + ".png"), optimize=True)
 
     rows = math.ceil(len(sprites) / COLUMNS)
     atlas = Image.new("RGBA", (COLUMNS * TILE, rows * TILE))
@@ -150,7 +192,8 @@ def main():
     atlas.save(DATA / "item-icons.png", optimize=True)
     (DATA / "item-icons.json").write_text(
         json.dumps({"columns": COLUMNS, "rows": rows, "items": entries}, separators=(",", ":")) + "\n")
-    print(f"Rendered {len(tabs)} tabs and {len(entries)} planner entries ({len(sprites)} unique sprites)")
+    icon_count = len(tabs) + len(burners) * len(BURNER_STATES)
+    print(f"Rendered {icon_count} icons and {len(entries)} planner entries ({len(sprites)} unique sprites)")
 
 
 if __name__ == "__main__":

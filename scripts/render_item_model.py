@@ -104,7 +104,8 @@ class ItemRenderer:
     def render(self, name, size, item):
         model = self.model(name)
         if model.get("elements") or model.get("loader", "").endswith(":obj"):
-            image = self.render_geometry(model, size, item)
+            gui = model.get("display", {}).get("gui", {})
+            image = self.render_geometry(self.model_surfaces(model), size, item, gui)
             if image is not None:
                 return image
 
@@ -205,20 +206,23 @@ class ItemRenderer:
                 for i in range(1, len(points) - 1):
                     yield points[[0, i, i+1]], coordinates[[0, i, i+1]], texture, True, False, True
 
-    def render_geometry(self, model, size, item):
-        textures = model["textures"]
-        angles = model.get("display", {}).get("gui", {}).get("rotation", DEFAULT_ROTATION)
-        camera = rotation("x", angles[0]) @ rotation("y", angles[1]) @ rotation("z", angles[2])
-        scale = np.array(model.get("display", {}).get("gui", {}).get("scale", (1, 1, 1)))
-        faces = []
+    def model_surfaces(self, model):
         surfaces = self.obj_surfaces(model) if model.get("loader", "").endswith(":obj") else self.element_surfaces(model)
+        for points, uv, name, shade, tinted, triangle in surfaces:
+            yield points, uv, self.resolve(name, model["textures"]), shade, tinted, triangle
+
+    def render_geometry(self, surfaces, size, item, gui=None):
+        gui = gui or {}
+        angles = gui.get("rotation", DEFAULT_ROTATION)
+        camera = rotation("x", angles[0]) @ rotation("y", angles[1]) @ rotation("z", angles[2])
+        scale = np.array(gui.get("scale", (1, 1, 1)))
+        faces = []
         for points, uv, name, shade, tinted, triangle in surfaces:
             points = (points * scale) @ camera.T
             a, b = points[1] - points[0], points[-1] - points[0]
             normal = np.cross(a, b) if triangle else np.cross(b, a)
             if normal[2] <= 1e-8:
                 continue
-            name = self.resolve(name, textures)
             if name is None or (image := self.texture(name)) is None:
                 continue
             normal /= np.linalg.norm(normal)

@@ -11,11 +11,18 @@ export const GENERATOR_ADDONS: Partial<Record<GeneratorId, AddonId>> = { portabl
 export const ADDITION_TABS = [
   { id: 'rolling-mill', name: 'Rolling Mill', iconPath: iconPath('rolling-mill'), group: 'processing' },
   { id: 'tesla-coil', name: 'Tesla Coil', iconPath: iconPath('tesla-coil'), group: 'processing' },
-  { id: 'liquid-blaze-burner', name: 'Liquid Blaze Burner', caption: 'Liquid Burner', iconPath: iconPath('liquid-blaze-burner'), group: 'processing' },
   { id: 'alternator', name: 'Alternator', iconPath: iconPath('alternator'), group: 'generators' },
   { id: 'electric-pump', name: 'Electric Pump', iconPath: iconPath('electric-pump'), group: 'logistics' },
   { id: 'electrical-logistics', name: 'Electrical Logistics', caption: 'FE Logistics', iconPath: iconPath('modular-accumulator'), group: 'logistics' },
 ] satisfies (CalculatorData & { group: string })[];
+
+type OptionalAddonTab = CalculatorData & { addon?: AddonId };
+
+export const BURNER_TABS = [
+  { id: 'blaze-burner', name: 'Blaze Burner', iconPath: iconPath('blaze-burner') },
+  { id: 'liquid-blaze-burner', name: 'Liquid Blaze Burner', caption: 'Liquid Burner',
+    iconPath: iconPath('liquid-blaze-burner'), addon: 'createaddition' },
+] satisfies OptionalAddonTab[];
 
 const GENERATOR_ROUTES: Record<GeneratorId, { id: string; icon: string; caption?: string }> = {
   small: { id: 'water-wheel', icon: 'water-wheel' },
@@ -61,7 +68,7 @@ export const WORKSHOP_TABS: CalculatorData[] = [
   { id: 'sequence', name: 'Sequenced Assembly', caption: 'Assembly', iconPath: iconPath('precision-mechanism'),
     wikiPage: 'https://create.fandom.com/wiki/Sequenced_Assembly' },
   { id: 'packager', name: 'Packager', iconPath: iconPath('packager'), wikiPage: 'https://mc-wiki.net/create/packager/' },
-  { id: 'logistics', name: 'Funnels, Chutes & Item Drain', caption: 'Item Transfer', iconPath: iconPath('chute') },
+  { id: 'logistics', name: 'Funnels, Chutes & Item Drain', caption: 'Item Transfer', iconPath: iconPath('brass-funnel') },
 ];
 
 const LOGISTICS = new Set(['belt', 'arm', 'pump', 'packager', 'logistics']);
@@ -70,10 +77,10 @@ const machineTabs: CalculatorData[] = g_calculatorsData.map(tab => ({
   caption: tab.name.replace(/^(Mechanical |Encased )/, ''),
 }));
 
-export const TAB_GROUPS = [
+export const TAB_GROUPS: { id: string; label: string; tabs: OptionalAddonTab[] }[] = [
   { id: 'processing', label: 'Processing', tabs: [...machineTabs, ...WORKSHOP_TABS].filter(tab => !LOGISTICS.has(tab.id)) },
   { id: 'logistics', label: 'Logistics', tabs: [...machineTabs, ...WORKSHOP_TABS].filter(tab => LOGISTICS.has(tab.id)) },
-  { id: 'generators', label: 'Power generators', tabs: GENERATOR_TABS },
+  { id: 'generators', label: 'Power generators', tabs: [...GENERATOR_TABS, ...BURNER_TABS] },
   { id: 'farms', label: 'Resources', tabs: [FARMS_TAB] },
   { id: 'planning', label: 'Planning', tabs: [PLANNER_TAB] },
 ];
