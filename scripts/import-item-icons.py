@@ -1,6 +1,7 @@
-"""Pack existing Minecraft and Create item sprites and block textures into an atlas."""
+"""Render calculator icons and the planner atlas from Minecraft-style item models."""
 
 import argparse
+from contextlib import ExitStack
 from functools import lru_cache
 from io import BytesIO
 import json
@@ -10,113 +11,146 @@ from zipfile import ZipFile
 
 from PIL import Image
 
+from render_item_model import ItemRenderer, resource
 
-TILE = 16
+TILE = 24
 COLUMNS = 48
-TEXTURE_KEYS = ("layer0", "all", "front", "side", "texture", "particle", "top", "end")
+ICON_SIZE = 96
+DATA = Path("src/assets/data")
+ICONS = Path("src/assets/icons")
+BASE_TABS = {
+    "pump": "create:item/mechanical_pump",
+    "steam-engine": "create:item/steam_engine",
+    "chute": "create:item/chute",
+    "smart-chute": "create:item/smart_chute",
+}
+ADDITION_TABS = {
+    "rolling-mill": "createaddition:item/rolling_mill",
+    "tesla-coil": "createaddition:item/tesla_coil",
+    "liquid-blaze-burner": "createaddition:block/liquid_blaze_burner/block",
+    "alternator": "createaddition:item/alternator",
+    "electric-pump": "createaddition:item/electric_pump",
+    "modular-accumulator": "createaddition:item/modular_accumulator",
+    "electric-motor": "createaddition:item/electric_motor",
+}
+AERONAUTICS_TABS = {
+    "portable-engine": "simulated:item/red_portable_engine",
+}
 
 
-def resource(path, default="minecraft"):
-    return path.split(":", 1) if ":" in path else (default, path)
+def models_in(jar, namespaces):
+    for path in jar.namelist():
+        parts = path.split("/")
+        if len(parts) == 5 and parts[0] == "assets" and parts[1] in namespaces and parts[2:4] == ["models", "item"]:
+            if path.endswith(".json"):
+                yield f"{parts[1]}:{parts[4][:-5]}"
+
+
+def recipe_items(materials, path):
+    catalog = json.loads(path.read_text())
+    if isinstance(catalog, dict):
+        materials.update(catalog["items"])
+        catalog = catalog["recipes"]
+    for recipe in catalog:
+        materials.update(result["item"] for result in recipe["outputs"])
+        materials.update(choice for group in recipe["inputs"] + recipe.get("tools", []) for choice in group["choices"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("create_checkout", type=Path)
     parser.add_argument("minecraft_client_jar", type=Path)
+    parser.add_argument("--createaddition", type=Path, help="Local Crafts & Additions 1.7.2 JAR")
+    parser.add_argument("--aeronautics", type=Path, help="Local Create Aeronautics 1.3.3 bundled JAR")
     args = parser.parse_args()
-    sources = [args.create_checkout / "src" / name / "resources" for name in ("main", "generated")]
-    recipes = json.loads(Path("src/assets/data/create-6.0.10.json").read_text())
-    materials = {result["item"] for recipe in recipes for result in recipe["outputs"]}
-    materials.update(choice for recipe in recipes for ingredient in recipe["inputs"] + recipe.get("tools", [])
-                     for choice in ingredient["choices"])
-    materials.update({"fluid:minecraft:water", "fluid:minecraft:lava", "fluid:minecraft:milk"})
+    base_sources = [args.create_checkout / "src" / name / "resources" for name in ("main", "generated")]
+    materials = {"fluid:minecraft:water", "fluid:minecraft:lava", "fluid:minecraft:milk"}
+    for path in sorted(DATA.glob("*.json")):
+        if path.name != "item-icons.json":
+            recipe_items(materials, path)
+    for source in base_sources:
+        materials.update("create:" + path.stem for path in (source / "assets/create/models/item").glob("*.json"))
 
-    with ZipFile(args.minecraft_client_jar) as archive:
-        vanilla = "assets/minecraft/models/item/"
-        materials.update("minecraft:" + path[len(vanilla):-5] for path in archive.namelist()
-                         if path.startswith(vanilla) and path.endswith(".json") and "/" not in path[len(vanilla):])
-        for source in sources:
-            materials.update("create:" + path.stem for path in (source / "assets/create/models/item").glob("*.json"))
+    with ExitStack() as stack:
+        vanilla = stack.enter_context(ZipFile(args.minecraft_client_jar))
+        archives = {"minecraft": vanilla}
+        materials.update(models_in(vanilla, {"minecraft"}))
+        if args.createaddition:
+            addon = stack.enter_context(ZipFile(args.createaddition))
+            archives["createaddition"] = addon
+            materials.update(models_in(addon, {"createaddition"}))
+        if args.aeronautics:
+            bundle = stack.enter_context(ZipFile(args.aeronautics))
+            for path in bundle.namelist():
+                if path.startswith("META-INF/jarjar/") and path.endswith(".jar"):
+                    module = stack.enter_context(ZipFile(BytesIO(bundle.read(path))))
+                    namespaces = {"aeronautics", "simulated", "offroad"}
+                    items = list(models_in(module, namespaces))
+                    archives.update({item.split(":")[0]: module for item in items})
+                    materials.update(items)
 
         @lru_cache(maxsize=None)
         def read(path):
-            if path.startswith("assets/minecraft/"):
+            namespace = path.split("/")[1]
+            if archive := archives.get(namespace):
                 try:
                     return archive.read(path)
                 except KeyError:
-                    return None
-            for root in sources:
-                file = root / path
+                    pass
+            for source in base_sources:
+                file = source / path
                 if file.is_file():
                     return file.read_bytes()
             return None
 
-        def model_textures(namespace, name, visited=frozenset()):
-            if (namespace, name) in visited:
-                return {}
-            data = read(f"assets/{namespace}/models/{name}.json")
-            if data is None:
-                return {}
-            model = json.loads(data)
-            parent = model.get("parent")
-            inherited = model_textures(*resource(parent), visited | {(namespace, name)}) if parent else {}
-            return {**inherited, **model.get("textures", {})}
+        renderer = ItemRenderer(read)
 
-        def texture(texture_id):
-            namespace, name = resource(texture_id)
-            data = read(f"assets/{namespace}/textures/{name}.png")
-            if data is None:
-                return None
-            # Animated block textures store successive frames vertically.
-            with Image.open(BytesIO(data)) as original:
-                sprite = original.convert("RGBA")
-            if sprite.height > sprite.width and sprite.height % sprite.width == 0:
-                sprite = sprite.crop((0, 0, sprite.width, sprite.width))
-            sprite.thumbnail((TILE, TILE), Image.Resampling.NEAREST)
-            return sprite
-
-        def item_texture(item):
+        @lru_cache(maxsize=None)
+        def sprite(item):
+            if item.startswith("fluid:"):
+                namespace, name = resource(item.removeprefix("fluid:"))
+                bottle = "minecraft:potion" if name == "potion" else f"{namespace}:{name}_bucket"
+                return (sprite(bottle) or sprite("minecraft:bucket")) if namespace in archives or namespace in {"create", "aeronautics"} else None
             namespace, name = resource(item)
-            assembly = model_textures(namespace, "item/" + name)
-            for key in dict.fromkeys((*TEXTURE_KEYS, *assembly)):
-                value = assembly.get(key)
-                seen = {key}
-                while isinstance(value, str) and value.startswith("#"):
-                    if value[1:] in seen:
-                        value = None
-                        break
-                    seen.add(value[1:])
-                    value = assembly.get(value[1:])
-                if value and (sprite := texture(value)) is not None:
-                    return sprite
-            return texture(f"{namespace}:item/{name}") or texture(f"{namespace}:block/{name}")
+            model = f"{namespace}:item/{name}"
+            image = renderer.render(model, TILE, item)
+            if image is not None:
+                return image
+            for texture in (f"{namespace}:item/{name}", f"{namespace}:block/{name}"):
+                if image := renderer.texture(texture):
+                    return renderer.fit(image, TILE, sprite=True)
+            return None
 
-        def material_texture(item):
-            if not item.startswith("fluid:"):
-                return item_texture(item)
-            namespace, name = resource(item[6:].split("[", 1)[0])
-            return (item_texture(f"{namespace}:{name}_bucket")
-                    or texture(f"{namespace}:block/{name}_still")
-                    or item_texture("minecraft:bucket"))
-
-        entries = {}
-        sprites = []
+        entries, sprites, unique = {}, [], {}
         for item in sorted(materials):
-            if (sprite := material_texture(item)) is not None:
-                entries[item] = len(sprites)
-                sprites.append(sprite)
+            base, _, suffix = item.partition("[")
+            if base == "fluid:create:potion" and suffix.endswith((";splash]", ";lingering]")):
+                base = "minecraft:" + suffix.split(";")[-1].removesuffix("]") + "_potion"
+            image = sprite(base)
+            if image is not None:
+                pixels = image.tobytes()
+                if pixels not in unique:
+                    unique[pixels] = len(sprites)
+                    sprites.append(image)
+                entries[item] = unique[pixels]
+
+        tabs = {**BASE_TABS, **(ADDITION_TABS if args.createaddition else {})}
+        if args.aeronautics:
+            tabs.update(AERONAUTICS_TABS)
+        for icon, model in tabs.items():
+            image = renderer.render(model, ICON_SIZE, model.replace(":item/", ":"))
+            if image is None:
+                raise ValueError(f"No rendered icon for {model}")
+            image.save(ICONS / (icon + ".png"), optimize=True)
 
     rows = math.ceil(len(sprites) / COLUMNS)
     atlas = Image.new("RGBA", (COLUMNS * TILE, rows * TILE))
-    for index, sprite in enumerate(sprites):
-        x, y = index % COLUMNS * TILE, index // COLUMNS * TILE
-        atlas.paste(sprite, (x + (TILE - sprite.width) // 2, y + (TILE - sprite.height) // 2))
-
-    atlas.save("src/assets/data/item-icons.png", optimize=True)
-    Path("src/assets/data/item-icons.json").write_text(
+    for index, image in enumerate(sprites):
+        atlas.paste(image, (index % COLUMNS * TILE, index // COLUMNS * TILE))
+    atlas.save(DATA / "item-icons.png", optimize=True)
+    (DATA / "item-icons.json").write_text(
         json.dumps({"columns": COLUMNS, "rows": rows, "items": entries}, separators=(",", ":")) + "\n")
-    print(f"Packed {len(sprites)} material icons")
+    print(f"Rendered {len(tabs)} tabs and {len(entries)} planner entries ({len(sprites)} unique sprites)")
 
 
 if __name__ == "__main__":

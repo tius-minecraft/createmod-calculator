@@ -107,6 +107,7 @@
       </app-input-side>
       <app-output-side>
         <section class="tool-panel">
+          <h2>Funnels &amp; Item Drain</h2>
           <div class="table-scroll">
             <table>
               <thead><tr><th scope="col">Transfer</th><th scope="col">Ticks</th><th scope="col">Items/min</th></tr></thead>
@@ -117,8 +118,9 @@
               </tbody>
             </table>
           </div>
+          <p>Funnel extraction waits for the configured cooldown before the next attempt. Item Drain includes the 20-tick emptying animation and travel through the block.</p>
         </section>
-        <app-info>Funnel extraction waits out the configured cooldown before the next attempt. Item Drain includes the 20-tick emptying animation and travel through the block. Rates assume full inputs and clear outputs.</app-info>
+
         <section class="tool-panel">
           <h2>Chute, Smart Chute &amp; Encased Fan</h2>
           <div class="calculator-fields">
@@ -128,17 +130,25 @@
             <app-number id="smart-chute-count" [min]="1" [max]="64" [(value)]="smartChuteCount">Smart Chute extraction count</app-number>
           </div>
           @if (chute; as result) {
-            <div class="tool-metrics">
-              <div><span>Direction</span><strong>{{ result.direction }}</strong></div>
-              <div><span>Travel per chute</span><strong>{{ result.ticks }} <small>ticks</small></strong></div>
-              <div><span>Chute · ideal throughput</span><strong>{{ result.standard | number: '1.0-2' }} <small>items/min</small></strong></div>
-              <div><span>Smart Chute · ideal throughput</span><strong>{{ result.smart | number: '1.0-2' }} <small>items/min</small></strong></div>
+            <p class="machine-label"><img class="machine-icon" [src]="iconPath('fan')" alt="">
+              <strong>{{ result.direction }}</strong> · {{ result.speed | number: '1.0-3' }} chute lengths per second
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th scope="col">Transfer</th><th scope="col">Travel ticks</th><th scope="col">Items/min</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row"><span class="machine-label"><img class="machine-icon" [src]="iconPath('chute')" alt="">Chute</span></th><td>{{ result.ticks }}</td><td>{{ result.standard | number: '1.0-2' }}</td></tr>
+                  <tr><th scope="row"><span class="machine-label"><img class="machine-icon" [src]="iconPath('smart-chute')" alt="">Smart Chute</span></th><td>{{ result.ticks }}</td><td>{{ result.smart | number: '1.0-2' }}</td></tr>
+                </tbody>
+              </table>
             </div>
-            <p>Item speed is {{ result.speed | number: '1.0-3' }} chute lengths per second. The throughput adds one tick to extract each stack. Inventory, belts and junctions can limit the actual rate.</p>
           }
-          <p>Place an Encased Fan directly above the column facing down to pull, or directly below facing up to push. Enter positive RPM for upward flow, negative RPM for downward flow and zero for an absent fan. Gravity moves items down when the signed fan contributions cancel. Branches divide push and combine pull.</p>
-          <p>A regular Chute extracts up to 16 items from an inventory per transfer. A vertical Smart Chute supports a filter and an exact or up-to count of up to 64. Redstone locks transfer. An exact count waits for a full matching batch.</p>
-          <p>With upward suction from above and no opposing fan, the open bottom reaches up to 1 block at 32 RPM, 2 at 64 RPM and 3 at 128 RPM. The opening and belt or inventory layout affect pickup.</p>
+          <p>Throughput includes one tick to extract each stack. Inventory, belts and junctions can limit the actual rate.</p>
+          <h3>Fan placement</h3>
+          <p>Place an Encased Fan above the column facing down to pull, or below facing up to push. Enter positive RPM for upward flow, negative RPM for downward flow, and zero when there is no fan. Gravity acts when the fan contributions cancel. Branches divide push and combine pull.</p>
+          <p>With upward suction from above and no opposing fan, the open bottom reaches up to 1 block at 32 RPM, 2 at 64 RPM and 3 at 128 RPM. The opening and inventory affect pickup.</p>
+          <h3>Extraction and filters</h3>
+          <p>A Chute extracts up to 16 items per transfer. A vertical Smart Chute supports a filter and an exact or up-to count of up to 64. Redstone locks transfer. An exact count waits for a full matching batch.</p>
         </section>
       </app-output-side>
     }
