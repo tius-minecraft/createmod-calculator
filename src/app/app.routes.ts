@@ -1,7 +1,7 @@
 import { inject } from '@angular/core';
 import { Router, Routes } from '@angular/router';
 import { Addons, type AddonId } from './create/addons';
-import { ADDITION_TABS, BURNER_TABS, DIESEL_TABS, FARMS_TAB, GENERATOR_TABS, PLANNER_TAB, WORKSHOP_TABS } from './create/calculator-tabs';
+import { ADDITION_TABS, BURNER_TABS, DIESEL_TABS, FARMS_TAB, GENERATOR_TABS, PLANNER_TAB, PONDER_TAB, WORKSHOP_TABS } from './create/calculator-tabs';
 import { ArmCalculatorComponent } from './calculator/arm-calculator/arm-calculator.component';
 import { BeltCalculatorComponent } from './calculator/belt-calculator/belt-calculator.component';
 import { CrafterCalculatorComponent } from './calculator/crafter-calculator/crafter-calculator.component';
@@ -25,6 +25,7 @@ const addonEnabled = (id: AddonId) => () => inject(Addons).has(id) || inject(Rou
 export const routes: Routes = [
   { path: '', pathMatch: 'full', redirectTo: PLANNER_TAB.id },
   { path: PLANNER_TAB.id, loadComponent: () => import('./planner/planner.component').then(module => module.PlannerComponent) },
+  { path: PONDER_TAB.id, loadComponent: () => import('./create/ponder-viewer.component').then(module => module.PonderViewerComponent) },
   { path: FARMS_TAB.id, pathMatch: 'full', redirectTo: FARMS_TAB.id + '/cobblestone' },
   { path: FARMS_TAB.id + '/:source', loadComponent: resourceSources },
   { path: 'generators', pathMatch: 'full', redirectTo: GENERATOR_TABS[0].id },

@@ -1,0 +1,111 @@
+@font-face {
+  font-family: Ponder Pixel;
+  src: url("../fonts/minecraft.otf");
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  color: #eeece8;
+  background: #0c0c0c;
+  font: 14px "Ponder Pixel", monospace;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+main { max-width: 1030px; margin: auto; padding: 8px; }
+header { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; margin-bottom: 12px; }
+header label { color: #c1bdba; font-size: 12px; }
+select { min-width: 0; max-width: 100%; }
+
+button, select {
+  font: inherit;
+  color: inherit;
+  border: 2px solid #474755;
+  background: #101015;
+  padding: 6px 9px;
+}
+
+button { cursor: pointer; }
+button:hover, button:focus-visible, select:focus-visible { border-color: #b6b5ec; }
+a { color: #c4c3e6; }
+:focus-visible { outline: 2px solid #b6b5ec; outline-offset: 2px; }
+
+#viewport {
+  position: relative;
+  height: clamp(270px, 52vw, 490px);
+  overflow: hidden;
+  outline-offset: 2px;
+  border: 2px solid #393740;
+  background: radial-gradient(ellipse at 50% 40%, #282429 0, #18161a 58%, #100f10 100%);
+  cursor: grab;
+  touch-action: pan-y;
+}
+#viewport:active { cursor: grabbing; }
+#viewport canvas, #callouts { position: absolute; inset: 0; width: 100%; height: 100%; }
+#effects, #callouts { pointer-events: none; }
+
+.callout {
+  position: absolute;
+  width: max-content;
+  max-width: min(230px, calc(100% - 22px));
+  padding: 7px 9px;
+  color: var(--tint);
+  background: #080808f2;
+  outline: 2px solid #151319;
+  border: 1px solid #5b5562;
+  font-size: clamp(10px, 1.65vw, 13px);
+  line-height: 1.45;
+}
+
+.view-button { position: absolute; right: 8px; bottom: 8px; font-size: 11px; }
+.transport, .chapter-section { padding: 10px 12px; border: 2px solid #302d34; background: #101013; }
+.transport { border-top: 0; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.actions output { margin-left: auto; font-size: 12px; color: #d3ced5; }
+#toggle { min-width: 70px; }
+
+.timeline { position: relative; margin-top: 9px; padding: 0 2px; }
+#seek { display: block; width: 100%; margin: 0; accent-color: #9c9ae2; cursor: pointer; }
+#markers { position: relative; height: 17px; margin: 0 7px; }
+.marker {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  transform: translateX(-50%);
+  border: 0;
+  background: transparent;
+}
+.marker::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 4px;
+  width: 5px;
+  height: 5px;
+  background: #a7a5bc;
+}
+.marker.authored::after { transform: rotate(45deg); background: #eabe77; width: 7px; height: 7px; }
+.marker:hover::after, .marker[aria-current="true"]::after { background: white; }
+
+.chapter-section { margin-top: 8px; }
+h2 { margin: 0 0 7px; font-size: 14px; font-weight: normal; }
+#chapters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 5px; list-style: none; padding: 0; margin: 0; }
+.chapter {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  text-align: left;
+  min-height: 36px;
+  width: 100%;
+  height: 100%;
+  border-color: #2e2932;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.chapter time { flex: none; color: #aba8c7; }
+.chapter.authored time { color: #efc88d; }
+.chapter[aria-current="true"] { border-color: #7772ab; background: #191725; }
+footer { margin-top: 8px; font-size: 11px; }

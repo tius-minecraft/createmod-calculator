@@ -82,6 +82,18 @@ Engine output, throttle and the standard turbocharger multiplier follow the 1.3.
 
 The recordings were rendered in Minecraft 1.21.1 with Create 6.0.10 and Ponder 1.0.82 on NeoForge. Wheat, tree cutting, Deployer placement and drilling use the mod's existing storyboards. The other recorded crop scenes adapt the Harvester schematic to their own crops. The four block generator scenes use the same Ponder API with dedicated layouts. The website plays local MP4 files with still frames as previews. The capture mod and FFmpeg commands are in `scripts/ponder`. Use `python3 scripts/ponder/capture.py build --help` with the mapped NeoForge client and Create JAR. Start that client with the capture mod in a local world on a private 1280 × 800 X11 display. The `record` subcommand writes videos and preview frames into `src/assets/ponder`. [Create storyboards](https://github.com/Creators-of-Create/Create/tree/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/scenes) · [Ponder source](https://github.com/Creators-of-Create/Ponder).
 
+### Browser Ponder viewer
+
+The Ponder tab embeds the standalone WebGL player at `assets/ponder-web/index.html`. The exporter reads original NBT structures, blockstates, models and textures. It resolves storyboard methods through Create's registrations and runs their Java bodies with the small SceneBuilder adapter in `scripts/ponder-web/Recorder.java`. Java, Pillow and NumPy are needed during export. Playback runs in a browser with WebGL and supports chapter jumps, scrubbing, and rotating the view.
+
+```sh
+python3 scripts/ponder-web/export.py /path/to/Create minecraft-client.jar
+python3 scripts/ponder-web/export.py /path/to/Create minecraft-client.jar --scene cog/speedup --out /tmp/ponder-viewer
+python3 -m http.server 3000 --directory /tmp/ponder-viewer
+```
+
+The included scenes cover shafts, small and large cogwheel relays, and gear ratios. The pack preserves instruction order, timing in ticks, callout text and anchors, and author-defined keyframes. Its chapter list also includes other callouts. The current adapter implements the Java API calls and block overlays used by these four scenes. Unsupported Java calls or model types fail during export and require an adapter implementation. The browser approximates particle drawings and callout placement. [Create kinetic storyboards](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/scenes/KineticsScenes.java) · [Ponder render and instruction source](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation).
+
 ### Interface imagery
 
 The planner atlas and updated tab icons are rendered offline by `scripts/import-item-icons.py`. The renderer reads item-model inheritance, cuboids and NeoForge OBJ geometry, samples the original textures, and exports transparent PNGs with an orthographic camera. This workflow covers the current Mechanical Pump and Steam Engine, Chutes and Smart Chutes, and the Crafts & Additions machines. Flat item models continue to use their item sprites. [Minecraft 1.21.1 client manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) · [Create models](https://github.com/Creators-of-Create/Create/tree/mc1.21.1-6.0.10/src/main/resources/assets/create/models) · [Crafts & Additions MIT notice](LICENSE.createaddition).
