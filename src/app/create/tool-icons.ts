@@ -17,6 +17,8 @@ export const MACHINE_ICONS: Partial<Record<Machine, string>> = {
   fan_blasting: 'fan',
   fan_smoking: 'fan',
   sequence: 'precision-mechanism',
+  rolling: 'press',
+  charging: 'deployer',
 };
 
 export function iconPath(icon: string): string {

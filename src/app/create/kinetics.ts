@@ -117,6 +117,59 @@ export function packagerPayload(slots: number, stack: number, bulky: boolean): n
   return bulky ? 1 : clamp(Math.trunc(slots), 1, 9) * clamp(Math.trunc(stack), 1, 64);
 }
 
+export function chuteMotion(aboveRpm: number, belowRpm: number): number {
+  const air = (Math.trunc(aboveRpm) + Math.trunc(belowRpm)) / 64;
+  return (clamp(air, -20, 20) - (air <= 0 ? 4 : 0)) / 20;
+}
+
+export function chuteTravelTicks(motion: number): number {
+  if (!motion) return Infinity;
+  let position = motion > 0 ? 0 : 1;
+  let ticks = 0;
+  const speed = Math.fround(motion);
+  do {
+    position = Math.fround(position + speed);
+    ticks++;
+  } while (position >= 0 && position <= 1);
+  return ticks;
+}
+
+export const PORTABLE_ENGINE_FUELS = [
+  { label: 'Coal / charcoal', ticks: 1600, boost: 1 },
+  { label: 'Block of Coal', ticks: 16000, boost: 1 },
+  { label: 'Lava Bucket', ticks: 20000, boost: 1 },
+  { label: 'Blaze Cake', ticks: 6400, boost: 2 },
+] as const;
+
+export const PORTABLE_ENGINE = { id: 'portable', label: 'Portable Engine', rpm: 32, su: 2048 } as const;
+
+export function portableEnginePower(fuel: typeof PORTABLE_ENGINE_FUELS[number]): Power {
+  return { rpm: PORTABLE_ENGINE.rpm * fuel.boost, su: PORTABLE_ENGINE.su * fuel.boost };
+}
+
+export const ELECTRIC_MOTOR = { id: 'electric', label: 'Electric Motor', rpm: 256, su: 16384 } as const;
+
+export function electricMotorFe(rpm: number): number {
+  return rpm ? Math.trunc(Math.max(8, 480 * Math.abs(rpm) / 256)) : 0;
+}
+
+export function alternatorFe(rpm: number): number {
+  return Math.trunc(360 * Math.abs(rpm) / 256);
+}
+
+export function rollingTicks(rpm: number): number {
+  return rpm ? 1 + Math.ceil(120 / clamp(Math.trunc(Math.abs(rpm) / 16), 1, 512)) : Infinity;
+}
+
+export function chargeTicks(energy: number, recipeRate: number): number {
+  return Math.max(1, Math.ceil(energy / Math.min(2000, recipeRate)));
+}
+
+export const LIQUID_BURNER_FUELS = [
+  { item: 'fluid:createaddition:bioethanol', ticks: 24000, heat: 'Superheated' },
+  { item: 'fluid:minecraft:lava', ticks: 20000, heat: 'Heated' },
+] as const;
+
 export const GENERATORS = [
   { id: 'small', label: 'Water Wheel', rpm: 8, su: 256 },
   { id: 'large', label: 'Large Water Wheel', rpm: 4, su: 512 },

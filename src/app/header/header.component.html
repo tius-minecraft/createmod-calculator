@@ -1,5 +1,5 @@
 <div class="tab-groups">
-  @for (group of groups; track group.id) {
+  @for (group of groups(); track group.id) {
     <nav class="tab-group" [class.processing]="group.id === 'processing'" [class.generators]="group.id === 'generators'"
       [class.logistics]="group.id === 'logistics'" [attr.aria-label]="group.label">
       <div class="group-label" aria-hidden="true">{{ group.label }}</div>
@@ -16,3 +16,13 @@
     </nav>
   }
 </div>
+
+<details class="addons-menu">
+  <summary>Add-ons@if (selection.active().length) { ({{ selection.active().length }}) }</summary>
+  <div class="addon-options">
+    @for (addon of addons; track addon.id) {
+      <label><input #checkbox type="checkbox" [checked]="selection.has(addon.id)"
+        (change)="toggleAddon(addon.id, checkbox.checked)"> {{ addon.name }}</label>
+    }
+  </div>
+</details>

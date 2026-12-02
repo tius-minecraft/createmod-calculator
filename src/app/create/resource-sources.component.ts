@@ -1,6 +1,6 @@
 import { DecimalPipe, PercentPipe } from '@angular/common';
-import { Component, DestroyRef, inject } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Component, computed, inject } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink, RouterLinkActive } from '@angular/router';
 import { ItemIconComponent, loadItemAtlas, type ItemAtlas } from '../planner/item-icon.component';
@@ -9,7 +9,8 @@ import type { FarmSettings } from '../planner/production-plan';
 import { FARM_RECIPES } from './farm-recipes';
 import { OPERATIONS_PER_MINUTE } from './kinetics';
 import { expectedYield, itemName, MACHINES, type Recipe } from './recipes';
-import { BLOCK_GENERATORS, generatorCollection, generatorTicks, resourceSourceId } from './resource-sources';
+import { Addons } from './addons';
+import { AERONAUTICS_BLOCK_GENERATORS, BLOCK_GENERATORS, generatorCollection, generatorTicks, resourceSourceId } from './resource-sources';
 import { PonderSceneComponent } from './ponder-scene.component';
 
 const SOURCE_GROUPS = [
@@ -25,22 +26,28 @@ const SOURCE_GROUPS = [
   styleUrl: './resource-sources.component.css',
 })
 export class ResourceSourcesComponent {
-  readonly groups = SOURCE_GROUPS;
+  private readonly addons = inject(Addons);
+  private readonly route = toSignal(inject(ActivatedRoute).paramMap, { requireSync: true });
+  private readonly currentGroups = computed(() => this.addons.has('aeronautics')
+    ? [{ ...SOURCE_GROUPS[0], recipes: [...BLOCK_GENERATORS, ...AERONAUTICS_BLOCK_GENERATORS] }, ...SOURCE_GROUPS.slice(1)]
+    : SOURCE_GROUPS);
+  private readonly selection = computed(() => {
+    const id = this.route().get('source');
+    const groups = this.currentGroups();
+    const group = groups.find(entry => entry.recipes.some(recipe => resourceSourceId(recipe) === id)) ?? groups[0];
+    return { group, source: group.recipes.find(recipe => resourceSourceId(recipe) === id) };
+  });
+  get groups() { return this.currentGroups(); }
+  get group() { return this.selection().group; }
+  get source() { return this.selection().source; }
   readonly itemName = itemName;
   readonly sourceId = resourceSourceId;
   readonly collection = generatorCollection;
   readonly settings = readPlannerSettings();
   atlas?: ItemAtlas;
-  source?: Recipe;
-  group = SOURCE_GROUPS[0];
   rpm = this.settings.rpm;
 
   constructor() {
-    inject(ActivatedRoute).paramMap.pipe(takeUntilDestroyed(inject(DestroyRef))).subscribe(params => {
-      const id = params.get('source');
-      this.group = this.groups.find(group => group.recipes.some(recipe => resourceSourceId(recipe) === id)) ?? this.groups[0];
-      this.source = this.group.recipes.find(recipe => resourceSourceId(recipe) === id);
-    });
     void loadItemAtlas().then(atlas => this.atlas = atlas).catch(() => undefined);
   }
 

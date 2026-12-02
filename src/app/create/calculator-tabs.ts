@@ -1,9 +1,21 @@
 import type { CalculatorData } from '../calculator/calculator.model';
 import { g_calculatorsData } from '../calculator/constants';
-import { GENERATORS } from './kinetics';
+import { ELECTRIC_MOTOR, GENERATORS, PORTABLE_ENGINE } from './kinetics';
+import type { AddonId } from './addons';
 import { iconPath } from './tool-icons';
 
-export type GeneratorId = typeof GENERATORS[number]['id'];
+export const ALL_GENERATORS = [...GENERATORS, PORTABLE_ENGINE, ELECTRIC_MOTOR] as const;
+export type GeneratorId = typeof ALL_GENERATORS[number]['id'];
+export const GENERATOR_ADDONS: Partial<Record<GeneratorId, AddonId>> = { portable: 'aeronautics', electric: 'createaddition' };
+
+export const ADDITION_TABS = [
+  { id: 'rolling-mill', name: 'Rolling Mill', iconPath: iconPath('press'), group: 'processing' },
+  { id: 'tesla-coil', name: 'Tesla Coil', iconPath: iconPath('deployer'), group: 'processing' },
+  { id: 'liquid-blaze-burner', name: 'Liquid Blaze Burner', caption: 'Liquid Burner', iconPath: iconPath('mixer'), group: 'processing' },
+  { id: 'alternator', name: 'Alternator', iconPath: iconPath('water-wheel'), group: 'generators' },
+  { id: 'electric-pump', name: 'Electric Pump', iconPath: iconPath('pump'), group: 'logistics' },
+  { id: 'electrical-logistics', name: 'Electrical Logistics', caption: 'FE Logistics', iconPath: iconPath('copper-valve-handle'), group: 'logistics' },
+] satisfies (CalculatorData & { group: string })[];
 
 const GENERATOR_ROUTES: Record<GeneratorId, { id: string; icon: string; caption?: string }> = {
   small: { id: 'water-wheel', icon: 'water-wheel' },
@@ -13,16 +25,19 @@ const GENERATOR_ROUTES: Record<GeneratorId, { id: string; icon: string; caption?
   crank: { id: 'hand-crank', icon: 'hand-crank' },
   valve: { id: 'valve-handle', icon: 'copper-valve-handle', caption: 'Valve Handle' },
   creative: { id: 'creative-motor', icon: 'creative-motor' },
+  portable: { id: 'portable-engine', icon: 'steam-engine' },
+  electric: { id: 'electric-motor', icon: 'creative-motor' },
 };
 
-export const GENERATOR_TABS = GENERATORS.map(generator => {
+export const GENERATOR_TABS = ALL_GENERATORS.map(generator => {
   const { id, icon, caption } = GENERATOR_ROUTES[generator.id];
   return {
     id,
     name: generator.label,
     caption,
     iconPath: iconPath(icon),
-    wikiPage: 'https://mc-wiki.net/create/' + icon + '/',
+    wikiPage: GENERATOR_ADDONS[generator.id] ? undefined : 'https://mc-wiki.net/create/' + icon + '/',
+    addon: GENERATOR_ADDONS[generator.id],
     generator,
   };
 });
@@ -46,7 +61,7 @@ export const WORKSHOP_TABS: CalculatorData[] = [
   { id: 'sequence', name: 'Sequenced Assembly', caption: 'Assembly', iconPath: iconPath('precision-mechanism'),
     wikiPage: 'https://create.fandom.com/wiki/Sequenced_Assembly' },
   { id: 'packager', name: 'Packager', iconPath: iconPath('packager'), wikiPage: 'https://mc-wiki.net/create/packager/' },
-  { id: 'logistics', name: 'Funnel & Item Drain', caption: 'Funnels & Drain', iconPath: iconPath('brass-funnel') },
+  { id: 'logistics', name: 'Funnels, Chutes & Item Drain', caption: 'Item Transfer', iconPath: iconPath('brass-funnel') },
 ];
 
 const LOGISTICS = new Set(['belt', 'arm', 'pump', 'packager', 'logistics']);
@@ -63,7 +78,7 @@ export const TAB_GROUPS = [
   { id: 'planning', label: 'Planning', tabs: [PLANNER_TAB] },
 ];
 
-export const CALCULATOR_TABS = TAB_GROUPS.flatMap(group => group.tabs);
+export const CALCULATOR_TABS = [...TAB_GROUPS.flatMap(group => group.tabs), ...ADDITION_TABS];
 
 export function generatorRoute(id: GeneratorId): string {
   return GENERATOR_ROUTES[id].id;

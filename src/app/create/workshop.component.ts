@@ -1,5 +1,5 @@
 import { DecimalPipe, PercentPipe } from '@angular/common';
-import { Component, inject, OnInit } from '@angular/core';
+import { Component, effect, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { decimal } from '../calculator/constants';
@@ -9,8 +9,9 @@ import { InputSideComponent } from '../calculator/shared/input-side/input-side.c
 import { NumberComponent } from '../calculator/shared/number/number.component';
 import { OutputSideComponent } from '../calculator/shared/output-side/output-side.component';
 import {
-  CREATE_SOURCE, DEFAULT_MAX_RPM, DRAIN_TICKS, funnelTicks, PACKAGER_MODES, packagerPayload, SPOUT_TICKS, TICKS_PER_SECOND,
+  chuteMotion, chuteTravelTicks, CREATE_SOURCE, DEFAULT_MAX_RPM, DRAIN_TICKS, funnelTicks, PACKAGER_MODES, packagerPayload, SPOUT_TICKS, TICKS_PER_SECOND,
 } from './kinetics';
+import { Addons } from './addons';
 import { itemName, loadCatalog, MACHINES, materialUnit, Recipe, sequenceRates } from './recipes';
 import { MACHINE_ICONS, iconPath } from './tool-icons';
 
@@ -21,7 +22,8 @@ import { MACHINE_ICONS, iconPath } from './tool-icons';
   ],
   templateUrl: './workshop.component.html',
 })
-export class WorkshopComponent implements OnInit {
+export class WorkshopComponent {
+  private readonly addons = inject(Addons);
   readonly tool = inject(ActivatedRoute).snapshot.data['tool'] as string;
   readonly source = CREATE_SOURCE;
   readonly decimal = decimal;
@@ -46,6 +48,10 @@ export class WorkshopComponent implements OnInit {
   fluidAmount = 250;
   supply = 0;
   extractionTimer = 8;
+  fanAbove = 0;
+  fanBelow = 0;
+  itemStackLimit = 64;
+  smartChuteCount = 64;
   rpm = DEFAULT_MAX_RPM;
   beltRpm = 128;
   sequences: Recipe[] = [];
@@ -53,14 +59,21 @@ export class WorkshopComponent implements OnInit {
   sequenceIndex = 0;
   error = false;
 
-  async ngOnInit() {
-    if (this.tool !== 'sequence') return;
-    try {
-      this.sequences = (await loadCatalog()).sequences;
-      this.sequenceLabels = this.sequences.map(recipe => itemName(recipe.outputs[0].item));
-      this.sequenceIndex = Math.max(0, this.sequences.findIndex(recipe => recipe.outputs[0].item === 'create:precision_mechanism'));
-    } catch {
-      this.error = true;
+  constructor() {
+    if (this.tool === 'sequence') {
+      effect(() => {
+        const requested = this.addons.active();
+        void loadCatalog(requested).then(catalog => {
+          if (requested !== this.addons.active()) return;
+          const previous = this.sequence?.id;
+          this.sequences = catalog.sequences;
+          this.sequenceLabels = this.sequences.map(recipe => itemName(recipe.outputs[0].item));
+          this.sequenceIndex = Math.max(0, this.sequences.findIndex(recipe => recipe.id === (previous ?? 'create:sequenced_assembly/precision_mechanism')));
+          this.error = false;
+        }).catch(() => {
+          if (requested === this.addons.active()) this.error = true;
+        });
+      });
     }
   }
 
@@ -87,6 +100,18 @@ export class WorkshopComponent implements OnInit {
 
   get funnelCycle() {
     return funnelTicks(this.extractionTimer);
+  }
+
+  get chute() {
+    const motion = chuteMotion(this.fanAbove, this.fanBelow);
+    const ticks = chuteTravelTicks(motion);
+    return {
+      direction: motion > 0 ? 'Upward' : 'Downward',
+      speed: Math.abs(motion) * this.tps,
+      ticks,
+      standard: this.rate(ticks + 1) * Math.min(this.itemStackLimit, 16),
+      smart: this.rate(ticks + 1) * Math.min(this.itemStackLimit, this.smartChuteCount),
+    };
   }
 
   get sequence() {

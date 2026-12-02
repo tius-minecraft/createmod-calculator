@@ -1,11 +1,12 @@
-import { Component, OnInit } from '@angular/core';
+import { Addons, materialAddon, type AddonId } from '../create/addons';
+import { Component, effect, inject, OnInit } from '@angular/core';
 import { DecimalPipe, PercentPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { DEFAULT_MAX_RPM, GENERATORS } from '../create/kinetics';
+import { DEFAULT_MAX_RPM } from '../create/kinetics';
 import { itemName, loadCatalog, MACHINES, materialUnit, type Recipe, RecipeCatalog, recipeName } from '../create/recipes';
 import { MACHINE_ICONS, iconPath } from '../create/tool-icons';
-import { generatorRoute, type GeneratorId } from '../create/calculator-tabs';
+import { ALL_GENERATORS, GENERATOR_ADDONS, generatorRoute, type GeneratorId } from '../create/calculator-tabs';
 import { automaticRecipe, buildPlan, Plan, PlanStage, PlannerSettings, Goal } from './production-plan';
 import { readPlannerSettings, savePlannerSettings } from './planner-settings';
 import { PlanGraphComponent } from './plan-graph.component';
@@ -14,6 +15,7 @@ import { ItemIconComponent, loadItemAtlas, type ItemAtlas } from './item-icon.co
 
 interface PlanExample extends Goal {
   title?: string;
+  addon?: AddonId;
   recipes?: Record<string, string>;
 }
 
@@ -26,6 +28,11 @@ const EXAMPLES: PlanExample[] = [
     'minecraft:iron_ingot': 'create:compacting/minecraft/iron_ingot_from_nuggets',
     'minecraft:iron_nugget': 'create:splashing/gravel',
     'minecraft:gravel': 'create:crushing/fallback/cobblestone',
+  }},
+  { item: 'minecraft:potion[minecraft:strength]', rate: 60, title: 'Potion of Strength' },
+  { item: 'minecraft:netherrack', rate: 60, title: 'Netherrack (CC&A)', addon: 'createaddition', recipes: {
+    'minecraft:netherrack': 'createaddition:mixing/netherrack',
+    'create:cinder_flour': '',
   }},
   { item: 'minecraft:wheat', rate: 2, title: 'Wheat farm', recipes: { 'minecraft:wheat': 'planner:farm/wheat' } },
   { item: 'minecraft:oak_log', rate: 8, title: 'Oak farm', recipes: { 'minecraft:oak_log': 'planner:farm/oak_tree' } },
@@ -44,8 +51,23 @@ export class PlannerComponent implements OnInit {
   readonly machines = MACHINES;
   readonly machineIcons = MACHINE_ICONS;
   readonly iconPath = iconPath;
-  readonly examples = EXAMPLES;
-  readonly generatorTypes = GENERATORS;
+  private readonly addons = inject(Addons);
+  private loadVersion = 0;
+
+  get examples() { return EXAMPLES.filter(example => !example.addon || this.addons.has(example.addon)); }
+  get generatorTypes() {
+    return ALL_GENERATORS.filter(source => {
+      const addon = GENERATOR_ADDONS[source.id];
+      return !addon || this.addons.has(addon);
+    });
+  }
+  get goals() {
+    return this.settings.goals.filter(goal => {
+      const addon = materialAddon(goal.item);
+      return !addon || this.addons.has(addon);
+    });
+  }
+  get pausedTargets() { return this.settings.goals.length - this.goals.length; }
   readonly bottomlessThreshold = DEFAULT_BOTTOMLESS_THRESHOLD;
   readonly generatorCollection = generatorCollection;
   readonly sourceId = resourceSourceId;
@@ -62,18 +84,26 @@ export class PlannerComponent implements OnInit {
   generator: GeneratorId = 'large';
   readonly generatorRoute = generatorRoute;
 
+  constructor() {
+    effect(() => void this.load(this.addons.active()));
+  }
+
   ngOnInit() {
-    this.load();
     void loadItemAtlas().then(atlas => this.atlas = atlas).catch(() => undefined);
   }
 
-  async load() {
+  async load(active = this.addons.active()) {
+    const version = ++this.loadVersion;
     this.error = '';
+    this.catalog = undefined;
+    if (!this.generatorTypes.some(source => source.id === this.generator)) this.generator = 'large';
     try {
-      this.catalog = await loadCatalog();
+      const catalog = await loadCatalog(active);
+      if (version !== this.loadVersion) return;
+      this.catalog = catalog;
       this.update();
     } catch {
-      this.error = 'Could not load the recipe catalog.';
+      if (version === this.loadVersion) this.error = 'Could not load the recipe catalog.';
     }
   }
 
@@ -241,7 +271,7 @@ export class PlannerComponent implements OnInit {
 
   private update() {
     if (this.catalog) {
-      this.plan = buildPlan(this.catalog, this.settings);
+      this.plan = buildPlan(this.catalog, { ...this.settings, goals: this.goals });
       if (this.selectedStage && !this.visibleStage && !this.plan.external.some(input => input.item === this.selectedStage)) {
         this.selectedStage = '';
       }

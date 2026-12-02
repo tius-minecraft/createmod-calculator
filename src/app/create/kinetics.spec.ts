@@ -1,4 +1,5 @@
 import {
+  alternatorFe, chargeTicks, chuteMotion, chuteTravelTicks, electricMotorFe, PORTABLE_ENGINE_FUELS, portableEnginePower, rollingTicks,
   crafterTicks, crushingTicks, funnelTicks, mixerTicks, optimizedDrillTicks,
   packagerPayload, PACKAGER_MODES, SPOUT_TICKS, steamPower, windmillPower,
 } from './kinetics';
@@ -32,6 +33,26 @@ describe('Create 6.0.10 kinetics', () => {
     expect(mixerTicks(192)).toBe(17);
     expect(mixerTicks(256, 200)).toBe(32);
     expect(mixerTicks(256, 200, false)).toBe(71);
+  });
+
+  it('models gravity, signed fan flow and the strict chute exit boundary', () => {
+    expect(chuteMotion(0, 0)).toBe(-.2);
+    expect(chuteMotion(128, -128)).toBe(-.2);
+    expect(chuteMotion(256, 0)).toBe(.2);
+    expect(chuteMotion(-256, 0)).toBe(-.4);
+    expect(chuteTravelTicks(chuteMotion(0, 0))).toBe(6);
+    expect(chuteTravelTicks(chuteMotion(256, 0))).toBe(6);
+    expect(chuteTravelTicks(chuteMotion(-256, 0))).toBe(3);
+  });
+
+  it('uses the verified defaults for Aeronautics and Crafts & Additions devices', () => {
+    expect(portableEnginePower(PORTABLE_ENGINE_FUELS[0])).toEqual({ rpm: 32, su: 2048 });
+    expect(portableEnginePower(PORTABLE_ENGINE_FUELS[3])).toEqual({ rpm: 64, su: 4096 });
+    expect(alternatorFe(256)).toBe(360);
+    expect(electricMotorFe(256)).toBe(480);
+    expect(electricMotorFe(1)).toBe(8);
+    expect(rollingTicks(256)).toBe(9);
+    expect(chargeTicks(36000, 360)).toBe(100);
   });
 
   it('uses separate package modes and spout and funnel cooldowns', () => {

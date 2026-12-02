@@ -1,0 +1,94 @@
+<main class="workbench workshop">
+  @switch (tool) {
+    @case ('rolling-mill') {
+      <app-input-side>
+        <app-number id="rpm" [min]="0" [max]="256" [(value)]="rpm">Rolling Mill RPM</app-number>
+        @if (labels.length) {
+          <app-enum id="recipe" [values]="labels" [(value)]="recipeIndex">Recipe</app-enum>
+        }
+      </app-input-side>
+      <app-output-side>
+        @if (throughput; as result) {
+          <div class="tool-metrics">
+            <div><span>Output per minute</span><strong>{{ result.output | number: '1.0-2' }}</strong></div>
+            <div class="stress-metric"><span>Stress load</span><strong>{{ 8 * rpm | number }} <small>SU</small></strong></div>
+          </div>
+          <p>Each operation rolls one input item. The default 120-tick timer advances by one step per 16 RPM, with a minimum step of one. Loading a new operation takes one tick.</p>
+        }
+      </app-output-side>
+    }
+    @case ('tesla-coil') {
+      <app-input-side>
+        <app-number id="supply" [min]="0" [max]="10000" [unit]="'FE/t'" [(value)]="availableFe">Available energy per coil</app-number>
+        @if (labels.length) {
+          <app-enum id="recipe" [values]="labels" [(value)]="recipeIndex">Charging recipe</app-enum>
+        }
+      </app-input-side>
+      <app-output-side>
+        @if (recipe; as selected) {
+          <div class="tool-metrics">
+            <div><span>Energy per operation</span><strong>{{ selected.energy | number }} <small>FE</small></strong></div>
+            <div><span>Output per minute</span><strong>{{ throughput?.output | number: '1.0-2' }}</strong></div>
+          </div>
+          <p>The coil charges the held item using the lowest of the available supply, the recipe limit and the default 2,000 FE/t processing cap. Belt spacing can reduce throughput.</p>
+        }
+      </app-output-side>
+    }
+    @case ('liquid-blaze-burner') {
+      <app-input-side>
+        <app-enum id="fuel" [values]="burnerOptions" [(value)]="fuelIndex">Fuel</app-enum>
+      </app-input-side>
+      <app-output-side>
+        <div class="tool-metrics">
+          <div><span>Heat</span><strong>{{ fuel.heat }}</strong></div>
+          <div><span>Per burner for continuous heat</span><strong>{{ fuelRate | number }} <small>mB/min</small></strong></div>
+        </div>
+        <p>Fit a Straw to a Blaze Burner and feed it by pipe. It consumes 100 mB per refill and gets one tenth of the listed burn ticks per bucket. The default fluid buffer holds 1,000 mB.</p>
+      </app-output-side>
+    }
+    @case ('alternator') {
+      <app-input-side>
+        <app-number id="rpm" [min]="0" [max]="256" [(value)]="rpm">Input RPM</app-number>
+      </app-input-side>
+      <app-output-side>
+        <div class="tool-metrics">
+          <div><span>Generation</span><strong>{{ alternatorFe(rpm) | number }} <small>FE/t</small></strong></div>
+          <div class="stress-metric"><span>Stress load</span><strong>{{ alternatorStress | number }} <small>SU</small></strong></div>
+        </div>
+        <p>Converts rotation to Forge Energy with 75% of the Electric Motor's conversion rate. Continuous output needs an energy network with space for the generated FE.</p>
+      </app-output-side>
+    }
+    @case ('electric-pump') {
+      <app-input-side>
+        <app-number id="strength" [min]="0" [max]="256" [(value)]="rpm">Set pump strength</app-number>
+      </app-input-side>
+      <app-output-side>
+        <div class="tool-metrics">
+          <div><span>Mechanical Pump equivalent</span><strong>{{ rpm | number }} <small>RPM</small></strong></div>
+          <div><span>Electrical demand</span><strong>{{ pumpDemand | number }} <small>FE/t</small></strong></div>
+        </div>
+        <p>Powered by Forge Energy. Flow depends on the pipe route and the pressure at both endpoints.</p>
+      </app-output-side>
+    }
+    @case ('electrical-logistics') {
+      <app-input-side>
+        <div class="calculator-fields">
+          <app-number id="blocks" [min]="1" [max]="45" [(value)]="blocks">Modular Accumulator blocks</app-number>
+          <app-number id="load" [min]="1" [max]="5000" [unit]="'FE/t'" [(value)]="load">Draw through one output</app-number>
+        </div>
+      </app-input-side>
+      <app-output-side>
+        <div class="tool-metrics">
+          <div><span>Stored energy when full</span><strong>{{ capacity | number }} <small>FE</small></strong></div>
+          <div><span>Discharge time</span><strong>{{ dischargeMinutes | number: '1.0-2' }} <small>min</small></strong></div>
+        </div>
+        <section class="tool-panel">
+          <h2>Wiring limits</h2>
+          <p>Small Connector · 1,000 FE/t per connector, up to 16 blocks per wire. Large Connector · 5,000 FE/t, up to 32 blocks. Use a Portable Energy Interface pair for a moving contraption. Values use default config and 20 TPS.</p>
+        </section>
+      </app-output-side>
+    }
+  }
+  @if (error) { <p class="tool-notice" role="alert">Could not load the add-on recipes.</p> }
+  <p class="tool-note source-note"><a [href]="source" target="_blank" rel="noopener">Create Crafts &amp; Additions · 1.7.2</a></p>
+</main>

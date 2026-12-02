@@ -9,7 +9,7 @@
         <h2>Production targets</h2>
         <div class="section-actions">
           <button type="button" class="tool-button" (click)="showSettings = !showSettings" [attr.aria-expanded]="showSettings">Machine settings</button>
-          <button type="button" class="tool-button" (click)="exportCsv()" [disabled]="!plan || !settings.goals.length">Download CSV</button>
+          <button type="button" class="tool-button" (click)="exportCsv()" [disabled]="!plan || !goals.length">Download CSV</button>
         </div>
       </div>
       @if (showSettings) {
@@ -26,7 +26,7 @@
         </div>
       }
       <div class="goal-list">
-        @for (goal of settings.goals; track goal.item) {
+        @for (goal of goals; track goal.item) {
           <div class="goal">
             <label class="material-label" [for]="'goal-' + goal.item">
               <app-item-icon [item]="goal.item" [atlas]="atlas" /> {{ itemName(goal.item) }}
@@ -39,6 +39,9 @@
           </div>
         }
       </div>
+      @if (pausedTargets) {
+        <p>{{ pausedTargets }} target(s) paused. Enable the corresponding add-on to include them.</p>
+      }
       <div class="goal-add">
         <div class="item-search">
           <label class="visually-hidden" for="add-product">Find a product to add</label>
@@ -67,7 +70,7 @@
     </section>
 
     @if (plan; as result) {
-      @if (settings.goals.length) {
+      @if (goals.length) {
         <div class="tool-metrics">
           <div><span>Production blocks</span><strong>{{ result.blocks | number }}</strong></div>
           @if (result.plots) {
@@ -108,7 +111,7 @@
             </div>
           </div>
           @if (settings.view === 'graph') {
-            <app-plan-graph [plan]="result" [goals]="settings.goals" [atlas]="atlas" [selected]="selectedStage"
+            <app-plan-graph [plan]="result" [goals]="goals" [atlas]="atlas" [selected]="selectedStage"
               (selectMaterial)="view($event, true)" />
           } @else {
             <div class="flow-controls" aria-label="Scroll material flow">
@@ -231,6 +234,8 @@
                   <p>Enable this fluid in the server's bottomless fluid configuration or datapack tag.</p>
                 }
                 <div><a class="tool-button" routerLink="/pump">Pump calculator</a></div>
+              } @else if (stage.recipe.machine === 'crystallization') {
+                <p>{{ stage.recipe.note }}</p>
               } @else if (stage.equipment.length) {
                 <div class="table-scroll">
                   <table>
@@ -255,6 +260,8 @@
                     </tbody>
                   </table>
                 </div>
+              } @else if (stage.recipe.machine === 'smithing') {
+                <p>Craft at a Smithing Table.</p>
               } @else {
                 <p>Manual production or an external crafting station. Budget {{ stage.crafts | number: '1.0-2' }} operations per minute.</p>
               }
@@ -286,6 +293,12 @@
                     }
                   </ul>
                 </div>
+              }
+              @if (stage.recipe.note && stage.recipe.machine !== 'crystallization') {
+                <p>{{ stage.recipe.note }}</p>
+              }
+              @if (stage.recipe.energy) {
+                <p>{{ stage.recipe.energy | number }} FE per operation. The coil uses up to {{ stage.recipe.chargeRate | number }} FE/t for this recipe, capped by its configured rate.</p>
               }
               @if (stage.recipe.heat) {
                 <p>{{ stage.support }} Blaze Burner(s) · {{ stage.recipe.heat }}. Supply fuel separately.</p>

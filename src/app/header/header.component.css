@@ -94,3 +94,12 @@ img {
 @media (prefers-reduced-motion: reduce) {
   .tool-tile:active .tab { animation: none; }
 }
+
+.addons-menu {
+  margin: 8px 0 0;
+  color: var(--secondaryTextColor);
+  font-size: 13px;
+}
+.addons-menu summary { width: fit-content; cursor: pointer; }
+.addon-options { display: flex; flex-wrap: wrap; gap: .6rem 1rem; margin-top: .5rem; }
+.addon-options label { display: inline-flex; gap: .35rem; align-items: center; }

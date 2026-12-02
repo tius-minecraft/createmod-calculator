@@ -16,6 +16,16 @@
         <label class="calculator-checkbox"><input type="checkbox" [(ngModel)]="passive"> Passive heat when no active heat is present</label>
       </app-input-side>
     }
+    @case ('portable') {
+      <app-input-side>
+        <app-enum id="fuel" [values]="fuelOptions" [(value)]="fuelIndex">Fuel</app-enum>
+      </app-input-side>
+    }
+    @case ('electric') {
+      <app-input-side>
+        <app-number id="electric-rpm" [min]="0" [max]="maxRpm" [(value)]="motorRpm">Set RPM</app-number>
+      </app-input-side>
+    }
     @case ('creative') {
       <app-input-side>
         <app-number id="motor-rpm" [min]="1" [max]="maxRpm" [(value)]="motorRpm">Rotor speed</app-number>
@@ -29,6 +39,14 @@
         [unit]="'SU'" [stress]="true">Stress capacity</app-number>
     }
     @switch (generator.id) {
+      @case ('portable') {
+        <app-number id="burn-time" [readonly]="true" [persist]="false" [value]="fuel.ticks / 20" [unit]="'s'">Burn time per fuel item at 20 TPS</app-number>
+        <app-info>Normal fuel produces 32 RPM and 2,048 SU. Blaze Cake runs for 6,400 ticks and doubles both. A Lava Bucket leaves an empty bucket. The fuel slot can be supplied automatically.</app-info>
+      }
+      @case ('electric') {
+        <app-number id="fe-demand" [readonly]="true" [persist]="false" [value]="motorDemand(motorRpm)" [unit]="'FE/t'">Electrical demand</app-number>
+        <app-info>Default Crafts &amp; Additions settings. Demand is RPM-based, with an 8 FE/t minimum while running. Provide continuous electrical power.</app-info>
+      }
       @case ('windmill') {
         <app-info>Assembly requires at least 8 sails. Each group of 8 adds 1 RPM, up to 16 RPM.</app-info>
       }

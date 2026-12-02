@@ -88,7 +88,7 @@ const COMMON_EXTERNAL = new Set([
 
 const PREFERRED_INGREDIENTS = [
   'minecraft:oak_planks', 'minecraft:oak_log', 'minecraft:stone', 'minecraft:cobblestone',
-  'minecraft:glass', 'minecraft:sand', 'minecraft:iron_nugget',
+  'minecraft:glass', 'minecraft:sand', 'minecraft:iron_nugget', 'simulated:red_portable_engine', 'create:brown_toolbox',
 ];
 
 export function selectRecipe(item: string, catalog: RecipeCatalog, settings: PlannerSettings): Recipe | undefined {
@@ -109,13 +109,17 @@ export function automaticRecipe(item: string, catalog: RecipeCatalog, settings: 
 
   const primary = recipes.filter(recipe =>
     !recipe.farm && !recipe.bottomless &&
-    (recipe.outputs[0].item === item || recipe.machine === 'drain')
+    recipe.outputs[0].item === item
     && !recipe.inputs.some((input, index) => ingredientChoice(input, settings.ingredients[recipe.id + '/' + index]) === item)
   );
   return primary.sort((a, b) => preference(a, item) - preference(b, item))[0];
 }
 
 function preference(recipe: Recipe, item: string): number {
+  if (item === 'minecraft:glass' && recipe.machine === 'fan_blasting'
+      && recipe.inputs[0].choices.includes('minecraft:sand')) return -20;
+  if (recipe.id.includes('_dyeing/')) return 24;
+  if (recipe.id.startsWith('create:brewing/')) return -12;
   if (/from_(nuggets|block|decompacting)|recycling/.test(recipe.id)) return 30;
   if (recipe.machine === 'fan_blasting' || recipe.machine === 'fan_smoking') {
     if (/from_(smelting_raw_|raw_ore)/.test(recipe.id)) return -14;
@@ -236,8 +240,9 @@ export function buildPlan(catalog: RecipeCatalog, settings: PlannerSettings): Pl
       };
     });
     const capacity = Math.min(1, farm ? farm.installed / farm.needed : 1, ...equipment.map(machine => machine.installed / machine.needed));
-    const support = recipe.heat ? equipment.find(machine => machine.machine === 'mixer')?.installed ?? 0 : 0;
-    const basins = equipment.find(machine => machine.machine === 'compacting')?.installed ?? 0;
+    const basins = equipment.reduce((count, machine) =>
+      count + (machine.machine === 'compacting' || machine.machine === 'mixer' ? machine.installed : 0), 0);
+    const support = recipe.heat ? basins : 0;
     stages.push({ item, recipe, depth, rate, crafts, input: connections, equipment, capacity, support, basins, farm });
   }
 

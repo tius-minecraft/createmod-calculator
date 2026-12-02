@@ -6,6 +6,9 @@ from itertools import chain
 import json
 from pathlib import Path
 from zipfile import ZipFile
+from io import BytesIO
+
+from recipe_variants import special_recipes
 
 
 MACHINES = {
@@ -15,21 +18,9 @@ MACHINES = {
     "mixing": "mixer", "sandpaper_polishing": "polishing", "item_application": "manual",
     "mechanical_crafting": "crafter", "crafting_shaped": "manual", "crafting_shapeless": "manual",
     "smelting": "furnace", "blasting": "blasting", "smoking": "smoking",
-    "campfire_cooking": "campfire", "stonecutting": "stonecutter",
+    "campfire_cooking": "campfire", "stonecutting": "stonecutter", "smithing_transform": "smithing",
+    "rolling": "rolling", "charging": "charging",
 }
-
-# The Create tag files extend NeoForge's common vanilla material tags.
-COMMON_MATERIALS = {
-    "ingots": ("copper", "gold", "iron", "netherite"),
-    "nuggets": ("gold", "iron"),
-    "raw_materials": ("copper", "gold", "iron"),
-    "storage_blocks": ("copper", "gold", "iron", "netherite", "coal", "diamond", "emerald", "lapis", "redstone",
-                       "raw_copper", "raw_gold", "raw_iron"),
-    "ores": ("copper", "gold", "iron", "coal", "diamond", "emerald", "lapis", "redstone"),
-    "gems": ("amethyst", "diamond", "emerald", "lapis", "prismarine", "quartz"),
-    "dusts": ("glowstone", "redstone"),
-}
-
 
 def ingredient_alternatives(value):
     if isinstance(value, list):
@@ -45,19 +36,26 @@ def ingredient_alternatives(value):
     if "fluids" in value:
         fluids = value["fluids"]
         potion = value.get("components", {}).get("minecraft:potion_contents", {}).get("potion")
-        suffix = f"[{potion}]" if potion else ""
+        bottle = value.get("components", {}).get("create:potion_fluid_bottle_type", "regular")
+        flavor = f";{bottle}" if bottle != "regular" else ""
+        suffix = f"[{potion}{flavor}]" if potion else ""
         return ["fluid:" + entry + suffix for entry in ([fluids] if isinstance(fluids, str) else fluids)]
     return []
 
 
 def outputs(values, weighted=False):
     weights = sum(value.get("chance", 1) for value in values) if weighted else 1
-    return [
-        {"item": "fluid:" + (value.get("fluid") or value["id"]) if "amount" in value else value["id"],
-         "amount": value.get("amount", value.get("count", 1)),
-         "chance": value.get("chance", 1) / weights}
-        for value in values if ("id" in value or "fluid" in value) and value.get("chance", 1) > 0
-    ]
+    result = []
+    for value in values:
+        if not (("id" in value or "fluid" in value) and value.get("chance", 1) > 0):
+            continue
+        item = ("fluid:" if "amount" in value else "") + (value.get("fluid") or value["id"])
+        enchants = value.get("components", {}).get("minecraft:stored_enchantments", {}).get("levels", {})
+        if enchants:
+            item += "[" + " + ".join(f"{key} {level}" for key, level in enchants.items()) + "]"
+        result.append({"item": item, "amount": value.get("amount", value.get("count", 1)),
+                       "chance": value.get("chance", 1) / weights})
+    return result
 
 
 def collect_inputs(values, factor=1):
@@ -80,21 +78,22 @@ def merge_inputs(inputs):
     return [{"choices": key, "amount": amount} for key, amount in merged.items()]
 
 
-def is_base_recipe(data):
+def conditions_match(data, enabled, tags):
     for condition in data.get("neoforge:conditions", []):
-        # The conditional base variants are active specifically when the
-        # compatibility mod is absent. Other optional variants need its items.
-        if condition["type"] != "neoforge:not" or condition["value"]["type"] != "neoforge:mod_loaded":
-            return False
-        if condition["value"]["modid"] in ("minecraft", "neoforge", "create"):
+        kind = condition["type"]
+        value = condition.get("value", {}) if kind == "neoforge:not" else condition
+        if value.get("type") == "neoforge:mod_loaded":
+            if (value["modid"] in enabled) == (kind == "neoforge:not"):
+                return False
+        elif value.get("type") == "neoforge:tag_empty":
+            if (not tags.get("#" + value["tag"])) == (kind == "neoforge:not"):
+                return False
+        else:
             return False
     return True
 
 
 def normalize(recipe_id, data):
-    if not is_base_recipe(data):
-        return None
-
     kind = data["type"].split(":")[-1]
     if kind == "sequenced_assembly":
         loops = data.get("loops", 1)
@@ -128,6 +127,8 @@ def normalize(recipe_id, data):
         if kind == "mechanical_crafting":
             path_length = len(pattern) + len(pattern[0]) - 1
             slots = len(pattern) * len(pattern[0])
+    elif kind == "smithing_transform":
+        values = [data[key] for key in ("template", "base", "addition")]
     elif "ingredients" in data:
         values = data["ingredients"]
     else:
@@ -147,6 +148,12 @@ def normalize(recipe_id, data):
         # Create's SawBlockEntity also accepts vanilla stonecutting recipes.
         recipe["machine"] = "saw"
         duration = 50
+    if kind == "emptying":
+        recipe["outputs"].sort(key=lambda material: not material["item"].startswith("fluid:"))
+    if kind == "charging":
+        recipe["energy"] = data["energy"]
+        recipe["chargeRate"] = data["max_charge_rate"]
+        recipe["inputs"].append({"choices": ["energy:fe"], "amount": data["energy"]})
     if duration:
         recipe["ticks"] = duration
     if path_length:
@@ -159,7 +166,7 @@ def normalize(recipe_id, data):
 
 
 
-def automation_variants(recipes, press_candidates):
+def automation_variants(recipes, crafting_types):
     """Match the fan and Basin Press recipe selection in Create 6.0.10."""
     cooking = defaultdict(dict)
     for recipe in recipes.values():
@@ -201,12 +208,29 @@ def automation_variants(recipes, press_candidates):
             yield {**recipe, "id": f"create:crushing/fallback/{path}", "machine": "crushing",
                    "inputs": [{**recipe["inputs"][0], "choices": choices}]}
 
-    for source_id in press_candidates:
+    for recipe in recipes.values():
+        recipe_id = recipe["id"]
+        if recipe_id.endswith("_manual_only"):
+            continue
+        if ":item_application/" in recipe_id:
+            yield {**recipe, "id": recipe_id + "_using_deployer", "machine": "deployer"}
+        if recipe["machine"] == "polishing":
+            yield {**recipe, "id": recipe_id + "_using_deployer", "machine": "deployer",
+                   "tools": [{"choices": ["create:sand_paper", "create:red_sand_paper"], "amount": 1}]}
+
+    for source_id, kind in crafting_types.items():
         recipe = recipes[source_id]
         ingredients = recipe["inputs"]
-        if len(ingredients) == 1 and ingredients[0]["amount"] in (4, 9):
-            namespace, path = source_id.split(":", 1)
-            yield {**recipe, "id": f"create:compacting/{namespace}/{path}", "machine": "compacting"}
+        namespace, path = source_id.split(":", 1)
+        if kind == "stonecutting" and namespace != "create":
+            yield {**recipe, "id": f"create:saw/stonecutting/{namespace}/{path}", "machine": "saw", "ticks": 50}
+        elif kind != "stonecutting":
+            count = sum(group["amount"] for group in ingredients)
+            compress = count in (4, 9) and len(ingredients) == 1
+            if compress or (kind == "crafting_shapeless" and count > 1):
+                machine = "compacting" if compress else "mixer"
+                prefix = "compacting" if compress else "mixing/shapeless"
+                yield {**recipe, "id": f"create:{prefix}/{namespace}/{path}", "machine": machine}
 
 
 def load_create(root):
@@ -218,35 +242,46 @@ def load_create(root):
                 yield logical, json.loads(path.read_text())
 
 
-def load_vanilla(jar):
-    with ZipFile(jar) as archive:
-        for name in sorted(archive.namelist()):
-            if name.startswith(("data/minecraft/recipe/", "data/minecraft/tags/item/")) and name.endswith(".json"):
-                yield name.removeprefix("data/"), json.loads(archive.read(name))
+def jar_data(archive, include_recipes=True):
+    for name in sorted(archive.namelist()):
+        if not (name.startswith("data/") and name.endswith(".json")):
+            continue
+        if "/tags/item/" in name or "/tags/fluid/" in name or (include_recipes and "/recipe/" in name):
+            yield name.removeprefix("data/"), json.loads(archive.read(name))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("create_checkout", type=Path)
-    parser.add_argument("minecraft_data_jar", type=Path)
-    args = parser.parse_args()
+def model_items(archive, namespaces):
+    for filename in archive.namelist():
+        parts = filename.split("/")
+        if (len(parts) == 5 and parts[0] == "assets" and parts[1] in namespaces
+                and parts[2:4] == ["models", "item"] and filename.endswith(".json")):
+            yield f"{parts[1]}:{parts[4][:-5]}"
+
+
+def load_addon(jar, namespaces, bundled=False):
+    resources = []
+    items = set()
+    with ZipFile(jar) as bundle:
+        modules = [name for name in sorted(bundle.namelist())
+                   if name.startswith("META-INF/jarjar/") and name.endswith(".jar")] if bundled else []
+        if not bundled:
+            return list(jar_data(bundle)), sorted(set(model_items(bundle, namespaces)))
+        for name in modules:
+            with ZipFile(BytesIO(bundle.read(name))) as module:
+                resources.extend(jar_data(module))
+                items.update(model_items(module, namespaces))
+    return resources, sorted(items)
+
+
+def build_catalog(resources, enabled):
     recipes = {}
-    press_candidates = []
+    crafting_types = {}
     tags = defaultdict(set)
+    unsupported = []
 
-    for logical, data in chain(load_vanilla(args.minecraft_data_jar), load_create(args.create_checkout)):
+    for logical, data in resources:
         namespace, kind, remainder = logical[:-5].split("/", 2)
-        if kind == "recipe":
-            if namespace not in ("create", "minecraft"):
-                continue
-            recipe = normalize(f"{namespace}:{remainder}", data)
-            if recipe:
-                recipes[recipe["id"]] = recipe
-                if (data["type"] in ("minecraft:crafting_shaped", "minecraft:crafting_shapeless")
-                        and not recipe["id"].endswith("_manual_only")
-                        and all(" " not in row for row in data.get("pattern", []))):
-                    press_candidates.append(recipe["id"])
-        elif remainder.startswith(("item/", "fluid/")):
+        if kind == "tags" and remainder.startswith(("item/", "fluid/")):
             category, tag = remainder.split("/", 1)
             prefix = "fluid:" if category == "fluid" else ""
             key = f"{prefix}#{namespace}:{tag}"
@@ -254,62 +289,45 @@ def main():
                 tags[key].clear()
             for entry in data["values"]:
                 item = entry if isinstance(entry, str) else entry["id"]
-                if item.removeprefix("#").split(":")[0] in ("minecraft", "create", "c", "neoforge"):
+                if item.removeprefix("#").split(":")[0] in enabled | {"c"}:
                     tags[key].add(prefix + item)
 
-    vanilla = {
-        "barrels/wooden": "barrel", "chests/wooden": "chest trapped_chest",
-        "cobblestones": "cobblestone mossy_cobblestone cobbled_deepslate",
-        "ender_pearls": "ender_pearl", "eggs": "egg", "feathers": "feather",
-        "glass_blocks": "glass tinted_glass", "gunpowders": "gunpowder", "leathers": "leather",
-        "netherracks": "netherrack", "obsidians": "obsidian", "rods/wooden": "stick",
-        "sands/colorless": "sand", "sands/red": "red_sand", "slimeballs": "slime_ball",
-        "strings": "string",
-    }
-    for name, items in vanilla.items():
-        tags[f"#c:{name}"].update(f"minecraft:{item}" for item in items.split())
-    colors = "black blue brown cyan gray green light_blue light_gray lime magenta orange pink purple red white yellow"
-    for color in colors.split():
-        tags[f"#c:dyes/{color}"].add(f"minecraft:{color}_dye")
-    for wood in "acacia birch cherry dark_oak jungle mangrove oak spruce".split():
-        tags["#c:stripped_logs"].add(f"minecraft:stripped_{wood}_log")
-        tags["#c:stripped_woods"].add(f"minecraft:stripped_{wood}_wood")
-    for wood in ("crimson", "warped"):
-        tags["#c:stripped_logs"].add(f"minecraft:stripped_{wood}_stem")
-        tags["#c:stripped_woods"].add(f"minecraft:stripped_{wood}_hyphae")
-    tags["#minecraft:convertable_to_mud"].update(
-        ["minecraft:dirt", "minecraft:coarse_dirt", "minecraft:rooted_dirt"]
-    )
-    tags["fluid:#c:milk"].add("fluid:minecraft:milk")
+    for logical, data in resources:
+        namespace, kind, remainder = logical[:-5].split("/", 2)
+        if kind == "recipe":
+            if namespace not in enabled or not conditions_match(data, enabled, tags):
+                continue
+            recipe_id = f"{namespace}:{remainder}"
+            if data["type"] == "createaddition:liquid_burning":
+                continue  # These supply heat rather than an inventory output.
+            recipe = normalize(recipe_id, data)
+            if not recipe:
+                if namespace != "minecraft" and data["type"] not in (
+                    "create:toolbox_dyeing", "create:item_copying", "simulated:portable_engine_dyeing"
+                ):
+                    unsupported.append((recipe_id, data["type"]))
+                continue
+            recipes[recipe_id] = recipe
+            name = data["type"].split(":")[-1]
+            if (name in ("crafting_shaped", "crafting_shapeless", "stonecutting")
+                    and not recipe_id.endswith("_manual_only")
+                    and all(" " not in row for row in data.get("pattern", []))):
+                crafting_types[recipe_id] = name
 
-    for kind, materials in COMMON_MATERIALS.items():
-        for item in materials:
-            if kind == "raw_materials":
-                ids = [f"minecraft:raw_{item}"]
-            elif kind == "storage_blocks":
-                ids = [f"minecraft:{item}_block"]
-            elif kind == "ores":
-                ids = [f"minecraft:{item}_ore", f"minecraft:deepslate_{item}_ore"]
-            elif kind == "gems":
-                suffix = "_shard" if item in ("amethyst", "prismarine") else "_lazuli" if item == "lapis" else ""
-                ids = [f"minecraft:{item}{suffix}"]
-            elif kind == "dusts":
-                ids = ["minecraft:glowstone_dust" if item == "glowstone" else "minecraft:redstone"]
-            else:
-                ids = [f"minecraft:{item}_{kind[:-1]}"]
-            tags[f"#c:{kind}/{item}"].update(ids)
-    tags["#c:stones"].update(["minecraft:stone", "minecraft:cobblestone", "minecraft:andesite", "minecraft:granite",
-                              "minecraft:diorite", "minecraft:deepslate"])
-    tags["#c:foods/dough"].add("create:dough")
-    tags["#c:foods/flour/wheat"].add("create:wheat_flour")
-    tags["fluid:#c:water"].add("fluid:minecraft:water")
-    tags["fluid:#c:lava"].add("fluid:minecraft:lava")
+    for entry in special_recipes(enabled):
+        recipes[entry["id"]] = entry
+    tags["fluid:#c:milk"].add("fluid:minecraft:milk")
+    tags["#minecraft:convertable_to_mud"].update(
+        f"minecraft:{item}" for item in ("dirt", "coarse_dirt", "rooted_dirt")
+    )
 
     def resolve(option, ancestors=frozenset()):
         if option in ancestors:
             return set()
         if option in tags:
             return set().union(*(resolve(child, ancestors | {option}) for child in tags[option]))
+        if option.startswith("fluid:") and option.split(":")[-1].startswith("flowing_"):
+            return {option.replace(":flowing_", ":")}
         return {option}
 
     def expand(group):
@@ -321,13 +339,57 @@ def main():
         for group in recipe["inputs"] + recipe.get("tools", []):
             expand(group)
 
-    for variant in automation_variants(dict(recipes), press_candidates):
+    for variant in automation_variants(dict(recipes), crafting_types):
         recipes[variant["id"]] = variant
+    if unsupported:
+        raise ValueError(f"Unmapped mod recipes: {unsupported}")
+    return recipes
 
+
+def write_json(path, records, items=None):
+    rows = "[\n" + ",\n".join(json.dumps(recipe, separators=(",", ":")) for recipe in records) + "\n]"
+    if items is not None:
+        rows = '{"items":' + json.dumps(items, separators=(",", ":")) + ',"recipes":' + rows + "}"
+    path.write_text(rows + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("create_checkout", type=Path)
+    parser.add_argument("minecraft_data_jar", type=Path)
+    parser.add_argument("neoforge_jar", type=Path)
+    parser.add_argument("--aeronautics", type=Path, help="Aeronautics bundled NeoForge JAR")
+    parser.add_argument("--createaddition", type=Path, help="Create Crafts & Additions NeoForge JAR")
+    args = parser.parse_args()
+    with ZipFile(args.minecraft_data_jar) as vanilla, ZipFile(args.neoforge_jar) as forge:
+        resources = list(chain(jar_data(vanilla), jar_data(forge, False), load_create(args.create_checkout)))
+    mods = {"minecraft", "neoforge", "create"}
+    recipes = build_catalog(resources, mods)
     output = Path("src/assets/data/create-6.0.10.json")
-    output.write_text(
-        "[\n" + ",\n".join(json.dumps(recipe, separators=(",", ":")) for recipe in recipes.values()) + "\n]\n"
-    )
+    write_json(output, recipes.values())
+    addons = [
+        (args.aeronautics, {"aeronautics", "simulated", "offroad", "sable"}, "aeronautics-1.3.3", True),
+        (args.createaddition, {"createaddition"}, "createaddition-1.7.2", False),
+    ]
+    overlays = {}
+    all_resources = list(resources)
+    all_mods = set(mods)
+    for jar, namespaces, filename, bundled in addons:
+        if not jar:
+            continue
+        addon_resources, addon_items = load_addon(jar, namespaces, bundled)
+        combined = build_catalog(resources + addon_resources, mods | namespaces)
+        overlay = {key: entry for key, entry in combined.items() if recipes.get(key) != entry}
+        overlays.update(overlay)
+        all_resources.extend(addon_resources)
+        all_mods.update(namespaces)
+        addon_output = output.with_name(filename + ".json")
+        write_json(addon_output, overlay.values(), addon_items)
+        print(f"Wrote {len(overlay)} addon recipes and {len(addon_items)} addon items to {addon_output}")
+    if all(jar for jar, *_ in addons):
+        combined = build_catalog(all_resources, all_mods)
+        compatibility = [entry for key, entry in combined.items() if (recipes | overlays).get(key) != entry]
+        write_json(output.with_name("addon-compatibility.json"), compatibility)
     durations = {}
     for kind in ("cutting", "milling", "crushing"):
         prefix = f"create:{kind}/"

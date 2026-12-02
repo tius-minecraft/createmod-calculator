@@ -39,7 +39,9 @@ export class ItemIconComponent {
   readonly image = 'url("assets/data/item-icons.png")';
 
   get index() {
-    return this.atlas?.items[this.item] ?? this.atlas?.items[this.item.split('[')[0]];
+    const type = this.item.endsWith(';splash]') ? 'minecraft:splash_potion'
+      : this.item.endsWith(';lingering]') ? 'minecraft:lingering_potion' : undefined;
+    return this.atlas?.items[this.item] ?? this.atlas?.items[type ?? this.item.split('[')[0]];
   }
 
   get size() {

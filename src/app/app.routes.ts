@@ -1,5 +1,7 @@
-import { Routes } from '@angular/router';
-import { FARMS_TAB, GENERATOR_TABS, PLANNER_TAB, WORKSHOP_TABS } from './create/calculator-tabs';
+import { inject } from '@angular/core';
+import { Router, Routes } from '@angular/router';
+import { Addons, type AddonId } from './create/addons';
+import { ADDITION_TABS, FARMS_TAB, GENERATOR_TABS, PLANNER_TAB, WORKSHOP_TABS } from './create/calculator-tabs';
 import { ArmCalculatorComponent } from './calculator/arm-calculator/arm-calculator.component';
 import { BeltCalculatorComponent } from './calculator/belt-calculator/belt-calculator.component';
 import { CrafterCalculatorComponent } from './calculator/crafter-calculator/crafter-calculator.component';
@@ -18,14 +20,21 @@ const generatorCalculator = () => import('./create/generator-calculator.componen
 
 const resourceSources = () => import('./create/resource-sources.component').then(module => module.ResourceSourcesComponent);
 
+const addonEnabled = (id: AddonId) => () => inject(Addons).has(id) || inject(Router).createUrlTree(['/planner']);
+
 export const routes: Routes = [
   { path: '', pathMatch: 'full', redirectTo: PLANNER_TAB.id },
   { path: PLANNER_TAB.id, loadComponent: () => import('./planner/planner.component').then(module => module.PlannerComponent) },
   { path: FARMS_TAB.id, pathMatch: 'full', redirectTo: FARMS_TAB.id + '/cobblestone' },
   { path: FARMS_TAB.id + '/:source', loadComponent: resourceSources },
   { path: 'generators', pathMatch: 'full', redirectTo: GENERATOR_TABS[0].id },
-  ...GENERATOR_TABS.map(({ id, generator }) => ({
-    path: id, loadComponent: generatorCalculator, data: { generator },
+  ...GENERATOR_TABS.map(({ id, generator, addon }) => ({
+    path: id, loadComponent: generatorCalculator, data: { generator, addon },
+    canMatch: addon ? [addonEnabled(addon)] : [],
+  })),
+  ...ADDITION_TABS.map(({ id }) => ({
+    path: id, data: { tool: id, addon: 'createaddition' }, canMatch: [addonEnabled('createaddition')],
+    loadComponent: () => import('./create/addition-calculator.component').then(module => module.AdditionCalculatorComponent),
   })),
   ...WORKSHOP_TABS.map(({ id }) => ({ path: id, loadComponent: workshop, data: { tool: id } })),
   {

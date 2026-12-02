@@ -1,9 +1,10 @@
+import { ADDONS, type AddonId } from './addons';
 import {
   crafterTicks, crushingTicks, deployerBeltTicks, DRAIN_TICKS, fanBeltTicks, millstoneTicks,
-  mixerTicks, OPERATIONS_PER_MINUTE, optimizedDrillTicks, pressTicks, sawTicks, SPOUT_TICKS
+  mixerTicks, rollingTicks, chargeTicks, OPERATIONS_PER_MINUTE, optimizedDrillTicks, pressTicks, sawTicks, SPOUT_TICKS
 } from './kinetics';
 import { FARM_RECIPES, type FarmProfile } from './farm-recipes';
-import { BLOCK_GENERATORS, BOTTOMLESS_SUPPLIES, generatorTicks, type BlockGenerator } from './resource-sources';
+import { AERONAUTICS_BLOCK_GENERATORS, BLOCK_GENERATORS, BOTTOMLESS_SUPPLIES, generatorTicks, type BlockGenerator } from './resource-sources';
 
 export const MACHINES = {
   drill: { label: 'Mechanical Drill', stress: 4 },
@@ -30,11 +31,15 @@ export const MACHINES = {
   polishing: { label: 'Sandpaper', stress: 0 },
   stonecutter: { label: 'Stonecutter', stress: 0 },
   manual: { label: 'Crafting / manual application', stress: 0 },
+  smithing: { label: 'Smithing Table', stress: 0 },
+  crystallization: { label: 'Levitite crystallization', stress: 0 },
+  rolling: { label: 'Rolling Mill', stress: 8 },
+  charging: { label: 'Tesla Coil', stress: 0 },
   sequence: { label: 'Sequenced Assembly', stress: 0 },
 } satisfies Record<string, { label: string; stress: number }>;
 
 export type Machine = keyof typeof MACHINES;
-export type TimedMachine = Exclude<Machine, 'manual' | 'stonecutter' | 'polishing' | 'sequence' | 'farm' | 'bottomless'>;
+export type TimedMachine = Exclude<Machine, 'manual' | 'stonecutter' | 'polishing' | 'sequence' | 'farm' | 'bottomless' | 'smithing' | 'crystallization'>;
 
 export interface Ingredient {
   choices: string[];
@@ -58,6 +63,9 @@ export interface Recipe {
   inputs: Ingredient[];
   outputs: Output[];
   ticks?: number;
+  note?: string;
+  energy?: number;
+  chargeRate?: number;
   pathLength?: number;
   slots?: number;
   heat?: 'heated' | 'superheated';
@@ -82,20 +90,24 @@ export interface MachineWork {
 }
 
 export function itemName(id: string): string {
-  if (id.startsWith('fluid:')) {
-    const fluid = id.slice(6);
-    if (fluid.includes('[')) {
-      const [base, contents] = fluid.split('[');
-      return itemName(base) + ' · ' + itemName(contents.slice(0, -1));
+  if (id === 'energy:fe') return 'Forge Energy';
+  const bracket = id.indexOf('[');
+  if (bracket !== -1) {
+    const base = id.slice(0, bracket);
+    const [contents, variety] = id.slice(bracket + 1, -1).split(';');
+    if (base === 'fluid:create:potion') {
+      return itemName(contents) + ' · ' + (variety ? itemName(variety) + ' ' : '') + 'Potion Fluid';
     }
-    return itemName(fluid);
+    return itemName(base) + ' · ' + itemName(contents);
   }
+  if (id.startsWith('fluid:')) return itemName(id.slice(6));
   if (id.startsWith('#')) return '#' + id.split(':').at(-1);
   return id.split(':').at(-1)!.replace(/(^|[_/])([a-z])/g, (_, space, letter) => (space ? ' ' : '') + letter.toUpperCase());
 }
 
 export function materialUnit(item: string, amount?: number): string {
   if (item.startsWith('fluid:')) return 'mB';
+  if (item === 'energy:fe') return 'FE';
   return amount === 1 ? 'item' : 'items';
 }
 
@@ -114,10 +126,11 @@ export class RecipeCatalog {
   readonly items: string[];
   private readonly byOutput = new Map<string, Recipe[]>();
 
-  constructor(recipes: Recipe[]) {
-    this.recipes = [...BLOCK_GENERATORS, ...FARM_RECIPES, ...BOTTOMLESS_SUPPLIES, ...recipes];
+  constructor(recipes: Recipe[], extraItems: string[] = [], aeronautics = false) {
+    const generators = aeronautics ? [...BLOCK_GENERATORS, ...AERONAUTICS_BLOCK_GENERATORS] : BLOCK_GENERATORS;
+    this.recipes = [...generators, ...FARM_RECIPES, ...BOTTOMLESS_SUPPLIES, ...recipes];
     this.sequences = recipes.filter(recipe => recipe.machine === 'sequence');
-    const items = new Set<string>();
+    const items = new Set(extraItems);
     for (const recipe of this.recipes) {
       for (const output of new Set(recipe.outputs.map(result => result.item))) {
         if (!this.byOutput.has(output)) this.byOutput.set(output, []);
@@ -134,18 +147,55 @@ export class RecipeCatalog {
   }
 }
 
-let catalogPromise: Promise<RecipeCatalog> | undefined;
-export function loadCatalog(): Promise<RecipeCatalog> {
-  catalogPromise ??= fetch(new URL('assets/data/create-6.0.10.json', document.baseURI))
-    .then(async response => {
-      if (!response.ok) throw new Error('Recipe data could not be loaded.');
-      return new RecipeCatalog(await response.json() as Recipe[]);
+interface AddonCatalog {
+  items: string[];
+  recipes: Recipe[];
+}
+
+const catalogs = new Map<string, Promise<RecipeCatalog>>();
+const addonData = new Map<string, Promise<AddonCatalog>>();
+
+async function readCatalog<T>(name: string): Promise<T> {
+  const response = await fetch(new URL('assets/data/' + name + '.json', document.baseURI));
+  if (!response.ok) throw new Error('Recipe data could not be loaded.');
+  return await response.json() as T;
+}
+
+function readAddon(name: string): Promise<AddonCatalog> {
+  const existing = addonData.get(name);
+  if (existing) return existing;
+  const request = readCatalog<AddonCatalog>(name).catch(error => {
+    addonData.delete(name);
+    throw error;
+  });
+  addonData.set(name, request);
+  return request;
+}
+
+export function loadCatalog(active: readonly AddonId[] = []): Promise<RecipeCatalog> {
+  const addons = ADDONS.filter(addon => active.includes(addon.id));
+  const key = addons.map(addon => addon.id).join(',');
+  const existing = catalogs.get(key);
+  if (existing) return existing;
+  const request = (addons.length
+    ? Promise.all([
+      loadCatalog(),
+      Promise.all(addons.map(addon => readAddon(addon.catalog))),
+      addons.length === ADDONS.length ? readCatalog<Recipe[]>('addon-compatibility') : Promise.resolve([]),
+    ]).then(([base, mods, compatibility]) => {
+      const recipes = new Map(base.recipes
+        .filter(recipe => !(recipe.farm || recipe.generator || recipe.bottomless))
+        .map(recipe => [recipe.id, recipe]));
+      for (const recipe of [...mods.flatMap(mod => mod.recipes), ...compatibility]) recipes.set(recipe.id, recipe);
+      return new RecipeCatalog([...recipes.values()], mods.flatMap(mod => mod.items), active.includes('aeronautics'));
     })
-    .catch(error => {
-      catalogPromise = undefined;
-      throw error;
-    });
-  return catalogPromise;
+    : readCatalog<Recipe[]>('create-6.0.10').then(recipes => new RecipeCatalog(recipes))
+  ).catch(error => {
+    catalogs.delete(key);
+    throw error;
+  });
+  catalogs.set(key, request);
+  return request;
 }
 
 export function expectedYield(recipe: Recipe, item: string): number {
@@ -160,7 +210,7 @@ export function recipeWork(recipe: Recipe, settings: MachineSettings): MachineWo
       units: 1,
     }));
   }
-  if (recipe.machine === 'manual' || recipe.machine === 'polishing' || recipe.machine === 'stonecutter' || recipe.machine === 'sequence' || recipe.machine === 'farm' || recipe.machine === 'bottomless') {
+  if (recipe.machine === 'manual' || recipe.machine === 'polishing' || recipe.machine === 'stonecutter' || recipe.machine === 'sequence' || recipe.machine === 'farm' || recipe.machine === 'bottomless' || recipe.machine === 'smithing' || recipe.machine === 'crystallization') {
     return [];
   }
 
@@ -168,6 +218,9 @@ export function recipeWork(recipe: Recipe, settings: MachineSettings): MachineWo
   // The global stack size cannot exceed the storage limit of the input. Common
   // Create processing inputs stack to 64. Lower the batch for other item types.
   const batch = batched ? settings.batch : 1;
+  if (recipe.machine === 'charging') {
+    return [{ machine: 'charging', ticks: chargeTicks(recipe.energy ?? 0, recipe.chargeRate ?? 2000), units: 1 }];
+  }
   const ticks = recipe.machine === 'crafter'
     ? crafterTicks(settings.rpm, recipe.pathLength ?? 1)
     : recipe.generator ? generatorTicks(recipe.generator, settings.rpm)
@@ -183,6 +236,8 @@ function stepTicks(machine: TimedMachine, duration: number, settings: MachineSet
     case 'compacting': return pressTicks(rpm);
     case 'mixer': return mixerTicks(rpm, duration);
     case 'millstone': return millstoneTicks(rpm, duration);
+    case 'rolling': return rollingTicks(rpm);
+    case 'charging': return duration;
     case 'crushing': return crushingTicks(rpm, duration, batch, 1);
     case 'saw': return sawTicks(rpm, duration || 50, batch);
     case 'deployer': return deployerBeltTicks(rpm, beltRpm);
