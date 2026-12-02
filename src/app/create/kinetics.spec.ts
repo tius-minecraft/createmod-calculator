@@ -3,6 +3,7 @@ import {
   crafterTicks, crushingTicks, funnelTicks, mixerTicks, optimizedDrillTicks,
   packagerPayload, PACKAGER_MODES, SPOUT_TICKS, steamPower, windmillPower,
 } from './kinetics';
+import { bulkFermentingTicks, dieselBurner, DIESEL_FUELS, dieselPower, pumpjackTicks, pumpjackYield } from './diesel';
 
 describe('Create 6.0.10 kinetics', () => {
   it('rearms a continuously optimized cobblestone drill on lazy ticks', () => {
@@ -61,5 +62,25 @@ describe('Create 6.0.10 kinetics', () => {
     expect(packagerPayload(9, 64, true)).toBe(1);
     expect(SPOUT_TICKS).toBe(21);
     expect(funnelTicks()).toBe(9);
+  });
+
+  it('uses diesel fuel output, throttle, turbochargers and multiblock sizing', () => {
+    const [diesel, gasoline] = DIESEL_FUELS;
+    expect(dieselPower(diesel, 'normal', 1, 0, false)).toEqual({ rpm: 96, su: 6144, fuelRate: 60 });
+    const modular = dieselPower(gasoline, 'modular', 3, 5, true);
+    expect(modular.rpm).toBe(128);
+    expect(modular.su).toBe(24576);
+    expect(modular.fuelRate).toBeCloseTo(135);
+    expect(dieselPower(diesel, 'huge', 1, 15, false)).toEqual({ rpm: 0, su: 0, fuelRate: 0 });
+    expect(dieselBurner(gasoline, 100, 0)).toEqual({ state: 'Superheated', boiler: 2, fuelRate: 120 });
+    expect(dieselBurner(diesel, 0, 1)).toEqual({ state: 'Superheated', boiler: 2, fuelRate: 480 });
+    expect(bulkFermentingTicks(400, 2, 4)).toBe(135);
+  });
+
+  it('models the pumpjack crank cap, minimum speed and arm ratio', () => {
+    expect(pumpjackTicks(7)).toBe(Infinity);
+    expect(pumpjackTicks(64)).toBe(57);
+    expect(pumpjackTicks(256)).toBe(57);
+    expect(pumpjackYield(6, 4, true)).toBe(3000);
   });
 });

@@ -76,10 +76,13 @@ export class PlanGraphComponent implements OnChanges {
     for (const material of this.plan.external) addNode('supply/' + material.item, 'External supply', material, 0);
     for (const stage of this.plan.stages) {
       const recipe = stage.recipe;
-      addNode(stage.item, recipe.farm?.method ?? (recipe.generator ? 'Block generator' : MACHINES[recipe.machine].label),
+      const label = stage.suppliedBy ? 'Shared output'
+        : recipe.farm?.method ?? (recipe.generator ? 'Block generator' : MACHINES[recipe.machine].label);
+      addNode(stage.item, label,
         stage, stage.depth - sourceOffset);
     }
     for (const stage of this.plan.stages) {
+      if (stage.suppliedBy) addEdge(stage.suppliedBy, stage.item, stage.rate);
       for (const input of stage.input) addEdge(input.external ? 'supply/' + input.item : input.item, stage.item, input.rate);
     }
     for (const goal of this.goals.filter(goal => goal.rate > 0 && Number.isFinite(goal.rate))) {
@@ -89,7 +92,7 @@ export class PlanGraphComponent implements OnChanges {
     }
 
     // Send edges that skip columns through a channel above the cards.
-    const longEdges = [...edges.values()].filter(edge => edge.to.column - edge.from.column > 1);
+    const longEdges = [...edges.values()].filter(edge => edge.to.column - edge.from.column !== 1);
     const top = PADDING + longEdges.length * 7;
     for (const node of nodes.values()) node.y += top;
     let track = 0;

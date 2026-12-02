@@ -19,6 +19,11 @@ export const MACHINE_ICONS: Partial<Record<Machine, string>> = {
   sequence: 'precision-mechanism',
   rolling: 'rolling-mill',
   charging: 'tesla-coil',
+  pumpjack: 'pumpjack-crank',
+  distillation: 'distillation-controller',
+  basin_fermenting: 'basin-lid',
+  bulk_fermenting: 'bulk-fermenter',
+  casting: 'spout',
 };
 
 export function iconPath(icon: string): string {

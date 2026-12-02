@@ -1,7 +1,7 @@
 import { inject } from '@angular/core';
 import { Router, Routes } from '@angular/router';
 import { Addons, type AddonId } from './create/addons';
-import { ADDITION_TABS, BURNER_TABS, FARMS_TAB, GENERATOR_TABS, PLANNER_TAB, WORKSHOP_TABS } from './create/calculator-tabs';
+import { ADDITION_TABS, BURNER_TABS, DIESEL_TABS, FARMS_TAB, GENERATOR_TABS, PLANNER_TAB, WORKSHOP_TABS } from './create/calculator-tabs';
 import { ArmCalculatorComponent } from './calculator/arm-calculator/arm-calculator.component';
 import { BeltCalculatorComponent } from './calculator/belt-calculator/belt-calculator.component';
 import { CrafterCalculatorComponent } from './calculator/crafter-calculator/crafter-calculator.component';
@@ -35,6 +35,10 @@ export const routes: Routes = [
   ...BURNER_TABS.map(({ id, addon }) => ({
     path: id, data: { tool: id, addon }, canMatch: addon ? [addonEnabled(addon)] : [],
     loadComponent: () => import('./create/burner-calculator.component').then(module => module.BurnerCalculatorComponent),
+  })),
+  ...DIESEL_TABS.map(({ id, addon }) => ({
+    path: id, data: { tool: id, addon }, canMatch: [addonEnabled(addon)],
+    loadComponent: () => import('./create/diesel-calculator.component').then(module => module.DieselCalculatorComponent),
   })),
   ...ADDITION_TABS.map(({ id }) => ({
     path: id, data: { tool: id, addon: 'createaddition' }, canMatch: [addonEnabled('createaddition')],

@@ -236,6 +236,10 @@
                 <div><a class="tool-button" routerLink="/pump">Pump calculator</a></div>
               } @else if (stage.recipe.machine === 'crystallization') {
                 <p>{{ stage.recipe.note }}</p>
+              } @else if (stage.suppliedBy) {
+                <p>Shares a tower and crude-oil input with
+                  <button type="button" class="link-button" (click)="view(stage.suppliedBy, true)">{{ itemName(stage.suppliedBy) }}</button>.
+                </p>
               } @else if (stage.equipment.length) {
                 <div class="table-scroll">
                   <table>
@@ -297,10 +301,15 @@
               @if (stage.recipe.note && stage.recipe.machine !== 'crystallization') {
                 <p>{{ stage.recipe.note }}</p>
               }
+              @if (stage.recipe.machine === 'pumpjack') {
+                <div><a class="tool-button" routerLink="/pumpjack">Pumpjack setup and rates</a></div>
+              } @else if (stage.recipe.machine === 'distillation') {
+                <div><a class="tool-button" routerLink="/distillation-tower">Distillation tower sizing</a></div>
+              }
               @if (stage.recipe.energy) {
                 <p>{{ stage.recipe.energy | number }} FE per operation. The coil uses up to {{ stage.recipe.chargeRate | number }} FE/t for this recipe, capped by its configured rate.</p>
               }
-              @if (stage.recipe.heat) {
+              @if (stage.recipe.heat && stage.support) {
                 <p>{{ stage.support }} Blaze Burner(s) · {{ stage.recipe.heat }}. Supply fuel separately.</p>
               }
               @if (stage.recipe.tools?.length) {
@@ -329,7 +338,7 @@
           <div class="section-heading">
             <div>
               <h2>Power and byproducts</h2>
-              <p>Counts use rated generator output for the installed load.</p>
+              <p>Counts use full power per generator block for the installed load.</p>
             </div>
             <a class="tool-button" [routerLink]="['/', generatorRoute(generator)]">Generator calculator</a>
           </div>
@@ -346,6 +355,10 @@
               <button type="button" class="tool-button" (click)="showProducts = !showProducts" [attr.aria-expanded]="showProducts">Byproducts ({{ result.byproducts.length }})</button>
             }
           </div>
+          @if (generatorFuelStats; as fuel) {
+            <app-fuel-picker [options]="generatorFuelOptions" [(value)]="generatorFuel" />
+            <p>{{ fuel.su | number }} SU per block · {{ fuel.fuelRate * generatorCount | number: '1.0-2' }} {{ unit(fuel.item) }}/min total fuel</p>
+          }
           @if (showProducts) {
             <ul class="materials">
               @for (material of result.byproducts; track material.item) {

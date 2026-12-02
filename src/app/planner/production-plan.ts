@@ -63,6 +63,7 @@ export interface PlanStage {
   basins: number;
   farm?: PlannedFarm;
   capacity: number;
+  suppliedBy?: string;
 }
 
 export interface Plan {
@@ -89,6 +90,7 @@ const COMMON_EXTERNAL = new Set([
 const PREFERRED_INGREDIENTS = [
   'minecraft:oak_planks', 'minecraft:oak_log', 'minecraft:stone', 'minecraft:cobblestone',
   'minecraft:glass', 'minecraft:sand', 'minecraft:iron_nugget', 'simulated:red_portable_engine', 'create:brown_toolbox',
+  'fluid:createdieselgenerators:plant_oil',
 ];
 
 export function selectRecipe(item: string, catalog: RecipeCatalog, settings: PlannerSettings): Recipe | undefined {
@@ -109,7 +111,7 @@ export function automaticRecipe(item: string, catalog: RecipeCatalog, settings: 
 
   const primary = recipes.filter(recipe =>
     !recipe.farm && !recipe.bottomless &&
-    recipe.outputs[0].item === item
+    (recipe.outputs[0].item === item || recipe.machine === 'distillation')
     && !recipe.inputs.some((input, index) => ingredientChoice(input, settings.ingredients[recipe.id + '/' + index]) === item)
   );
   return primary.sort((a, b) => preference(a, item) - preference(b, item))[0];
@@ -120,6 +122,7 @@ function preference(recipe: Recipe, item: string): number {
       && recipe.inputs[0].choices.includes('minecraft:sand')) return -20;
   if (recipe.id.includes('_dyeing/')) return 24;
   if (recipe.id.startsWith('create:brewing/')) return -12;
+  if (recipe.machine === 'pumpjack' || recipe.machine === 'distillation') return -10;
   if (/from_(nuggets|block|decompacting)|recycling/.test(recipe.id)) return 30;
   if (recipe.machine === 'fan_blasting' || recipe.machine === 'fan_smoking') {
     if (/from_(smelting_raw_|raw_ore)/.test(recipe.id)) return -14;
@@ -195,14 +198,28 @@ export function buildPlan(catalog: RecipeCatalog, settings: PlannerSettings): Pl
   }
 
   const stages: PlanStage[] = [];
-  for (const item of order.reverse()) {
+  const reverseOrder = order.reverse();
+  const distillationOutputs = new Map<string, string[]>();
+  for (const item of reverseOrder) {
+    const recipe = nodes.get(item)!.recipe;
+    if (recipe.machine !== 'distillation') continue;
+    const outputs = distillationOutputs.get(recipe.id) ?? [];
+    outputs.push(item);
+    distillationOutputs.set(recipe.id, outputs);
+  }
+  for (const next of reverseOrder) {
+    const jointOutputs = distillationOutputs.get(nodes.get(next)!.recipe.id) ?? [next];
+    // Both product demands must be known before scheduling their shared input.
+    if (next !== jointOutputs.at(-1)) continue;
+    const item = jointOutputs.find(product => nodes.get(product)!.recipe.outputs[0].item === product) ?? next;
     const { recipe, input, depth } = nodes.get(item)!;
     const rate = demand.get(item) ?? 0;
     const configuredFarm = recipe.farm ? settings.farms?.[recipe.id] : undefined;
     const target = recipe.outputs[0].item;
     const harvestYield = configuredFarm?.yield ?? expectedYield(recipe, target);
     const yieldPerCraft = item === target ? harvestYield : expectedYield(recipe, item);
-    const crafts = rate / yieldPerCraft;
+    const crafts = jointOutputs.length === 1 ? rate / yieldPerCraft
+      : Math.max(...jointOutputs.map(product => (demand.get(product) ?? 0) / expectedYield(recipe, product)));
     const minutes = configuredFarm?.minutes ?? recipe.farm?.minutes;
     const farm = minutes === undefined ? undefined : {
       minutes,
@@ -218,9 +235,16 @@ export function buildPlan(catalog: RecipeCatalog, settings: PlannerSettings): Pl
     });
 
     for (const output of recipe.outputs) {
-      if (output.item !== item) {
+      if (recipe.machine !== 'distillation' && output.item !== item) {
         const amount = farm && output.item === target ? harvestYield : output.amount * output.chance;
         add(byproducts, output.item, crafts * amount);
+      }
+    }
+    if (recipe.machine === 'distillation') {
+      for (const product of new Set(recipe.outputs.map(output => output.item))) {
+        const used = jointOutputs.includes(product) ? demand.get(product) ?? 0 : 0;
+        const surplus = expectedYield(recipe, product) * crafts - used;
+        if (surplus > 1e-9) add(byproducts, product, surplus);
       }
     }
 
@@ -241,9 +265,16 @@ export function buildPlan(catalog: RecipeCatalog, settings: PlannerSettings): Pl
     });
     const capacity = Math.min(1, farm ? farm.installed / farm.needed : 1, ...equipment.map(machine => machine.installed / machine.needed));
     const basins = equipment.reduce((count, machine) =>
-      count + (machine.machine === 'compacting' || machine.machine === 'mixer' ? machine.installed : 0), 0);
-    const support = recipe.heat ? basins : 0;
+      count + (['compacting', 'mixer', 'casting', 'basin_fermenting'].includes(machine.machine) ? machine.installed : 0), 0);
+    const heaters = equipment.reduce((count, machine) =>
+      count + (['distillation', 'bulk_fermenting'].includes(machine.machine) ? machine.installed : 0), 0);
+    const support = recipe.heat ? basins + heaters : 0;
     stages.push({ item, recipe, depth, rate, crafts, input: connections, equipment, capacity, support, basins, farm });
+    for (const product of jointOutputs) {
+      if (product === item) continue;
+      stages.push({ item: product, recipe, depth, rate: demand.get(product) ?? 0, crafts, capacity,
+        input: [], equipment: [], support: 0, basins: 0, suppliedBy: item });
+    }
   }
 
   return {

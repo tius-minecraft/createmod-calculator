@@ -151,4 +151,21 @@ describe('Factory production plan', () => {
     expect(rates.serialOutput).toBeCloseTo(6);
     expect(rates.pipelineOutput).toBeCloseTo(1200 * .8 / 105);
   });
+
+  it('plans one refinery run for diesel and gasoline and reports only the surplus', () => {
+    const oil = 'fluid:createdieselgenerators:crude_oil';
+    const diesel = 'fluid:createdieselgenerators:diesel';
+    const gasoline = 'fluid:createdieselgenerators:gasoline';
+    const pumpjack: Recipe = { id: 'test:pumpjack', machine: 'pumpjack', inputs: [], outputs: [makeOutput(oil, 1000)] };
+    const distillation: Recipe = { id: 'test:distillation', machine: 'distillation', inputs: [ingredient(100, oil)],
+      outputs: [makeOutput(diesel, 50), makeOutput(gasoline, 50)], ticks: 60, slots: 3, heat: 'heated' };
+    const config = settings();
+    config.goals = [{ item: diesel, rate: 500 }, { item: gasoline, rate: 1000 }];
+    const result = buildPlan(new RecipeCatalog([pumpjack, distillation]), config);
+    expect(result.stages.map(stage => [stage.item, stage.rate]))
+      .toEqual([[oil, 2000], [diesel, 500], [gasoline, 1000]]);
+    expect(result.stages[1].equipment[0].blocks).toBe(3);
+    expect(result.stages[2].suppliedBy).toBe(diesel);
+    expect(result.byproducts).toEqual([{ item: diesel, rate: 500 }]);
+  });
 });

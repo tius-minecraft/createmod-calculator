@@ -20,26 +20,39 @@ MACHINES = {
     "smelting": "furnace", "blasting": "blasting", "smoking": "smoking",
     "campfire_cooking": "campfire", "stonecutting": "stonecutter", "smithing_transform": "smithing",
     "rolling": "rolling", "charging": "charging",
+    "distillation": "distillation", "basin_fermenting": "basin_fermenting", "bulk_fermenting": "bulk_fermenting",
+    "casting": "casting", "compression_molding": "compacting", "hammering": "manual", "wire_cutting": "manual",
 }
+
+
+def fluid_item(id, components):
+    potion = components.get("minecraft:potion_contents", {}).get("potion")
+    bottle = components.get("create:potion_fluid_bottle_type", "regular")
+    flavor = f";{bottle}" if bottle != "regular" else ""
+    suffix = f"[{potion}{flavor}]" if potion else ""
+    return "fluid:" + id + suffix
+
 
 def ingredient_alternatives(value):
     if isinstance(value, list):
         return sorted({option for child in value for option in ingredient_alternatives(child)})
     if isinstance(value, str):
         return [value]
+    if value.get("type") == "neoforge:difference":
+        return ingredient_alternatives(value["base"]) + [
+            "!" + option for option in ingredient_alternatives(value["subtracted"])]
     if "fluid" in value:
-        return ["fluid:" + value["fluid"]]
+        return [fluid_item(value["fluid"], value.get("components", {}))]
+    if "fluid_tag" in value:
+        return ["fluid:#" + value["fluid_tag"]]
     if "item" in value:
         return [value["item"]]
     if "tag" in value:
         return [("fluid:#" if "amount" in value else "#") + value["tag"]]
     if "fluids" in value:
         fluids = value["fluids"]
-        potion = value.get("components", {}).get("minecraft:potion_contents", {}).get("potion")
-        bottle = value.get("components", {}).get("create:potion_fluid_bottle_type", "regular")
-        flavor = f";{bottle}" if bottle != "regular" else ""
-        suffix = f"[{potion}{flavor}]" if potion else ""
-        return ["fluid:" + entry + suffix for entry in ([fluids] if isinstance(fluids, str) else fluids)]
+        return [fluid_item(entry, value.get("components", {}))
+                for entry in ([fluids] if isinstance(fluids, str) else fluids)]
     return []
 
 
@@ -49,7 +62,9 @@ def outputs(values, weighted=False):
     for value in values:
         if not (("id" in value or "fluid" in value) and value.get("chance", 1) > 0):
             continue
-        item = ("fluid:" if "amount" in value else "") + (value.get("fluid") or value["id"])
+        item = value.get("fluid") or value["id"]
+        if "amount" in value:
+            item = fluid_item(item, value.get("components", {}))
         enchants = value.get("components", {}).get("minecraft:stored_enchantments", {}).get("levels", {})
         if enchants:
             item += "[" + " + ".join(f"{key} {level}" for key, level in enchants.items()) + "]"
@@ -143,7 +158,7 @@ def normalize(recipe_id, data):
         return None
 
     recipe = {"id": recipe_id, "inputs": ingredients, "outputs": result, "machine": MACHINES[kind]}
-    duration = data.get("processing_time", data.get("cookingtime", 0))
+    duration = data.get("processing_time", data.get("processingTime", data.get("cookingtime", 0)))
     if kind == "stonecutting" and recipe_id.startswith("create:"):
         # Create's SawBlockEntity also accepts vanilla stonecutting recipes.
         recipe["machine"] = "saw"
@@ -154,6 +169,16 @@ def normalize(recipe_id, data):
         recipe["energy"] = data["energy"]
         recipe["chargeRate"] = data["max_charge_rate"]
         recipe["inputs"].append({"choices": ["energy:fe"], "amount": data["energy"]})
+    if "mold" in data:
+        mold = data["mold"].split(":")[-1]
+        tools.append({"choices": [f"createdieselgenerators:mold[{mold}]"], "amount": 1})
+    if kind in ("hammering", "wire_cutting"):
+        tool = "hammer" if kind == "hammering" else "wire_cutters"
+        tools.append({"choices": [f"createdieselgenerators:{tool}"], "amount": 1})
+    if kind == "distillation":
+        recipe.update(slots=3, note="Planner sizing uses a 1×1×3 tower and one heater. A wider tower runs one batch per heater at the highest heat state.")
+    if kind == "bulk_fermenting":
+        recipe["note"] = "Planner sizing uses a single fermenter block. Taller tanks shorten the cycle and wider tanks run more batches."
     if duration:
         recipe["ticks"] = duration
     if path_length:
@@ -331,7 +356,9 @@ def build_catalog(resources, enabled):
         return {option}
 
     def expand(group):
-        choices = set().union(*(resolve(option) for option in group["choices"]))
+        choices = set().union(*(resolve(option) for option in group["choices"] if not option.startswith("!")))
+        excluded = set().union(*(resolve(option[1:]) for option in group["choices"] if option.startswith("!")))
+        choices.difference_update(excluded)
         concrete = {choice for choice in choices if "#" not in choice}
         group["choices"] = sorted(concrete or choices)
 
@@ -360,6 +387,7 @@ def main():
     parser.add_argument("neoforge_jar", type=Path)
     parser.add_argument("--aeronautics", type=Path, help="Aeronautics bundled NeoForge JAR")
     parser.add_argument("--createaddition", type=Path, help="Create Crafts & Additions NeoForge JAR")
+    parser.add_argument("--diesel", type=Path, help="Create Diesel Generators NeoForge JAR")
     args = parser.parse_args()
     with ZipFile(args.minecraft_data_jar) as vanilla, ZipFile(args.neoforge_jar) as forge:
         resources = list(chain(jar_data(vanilla), jar_data(forge, False), load_create(args.create_checkout)))
@@ -367,29 +395,32 @@ def main():
     recipes = build_catalog(resources, mods)
     output = Path("src/assets/data/create-6.0.10.json")
     write_json(output, recipes.values())
-    addons = [
+    addons = (
         (args.aeronautics, {"aeronautics", "simulated", "offroad", "sable"}, "aeronautics-1.3.3", True),
         (args.createaddition, {"createaddition"}, "createaddition-1.7.2", False),
-    ]
-    overlays = {}
-    all_resources = list(resources)
-    all_mods = set(mods)
+        (args.diesel, {"createdieselgenerators"}, "createdieselgenerators-1.3.16", False),
+    )
+    imported = {}
     for jar, namespaces, filename, bundled in addons:
         if not jar:
             continue
         addon_resources, addon_items = load_addon(jar, namespaces, bundled)
         combined = build_catalog(resources + addon_resources, mods | namespaces)
         overlay = {key: entry for key, entry in combined.items() if recipes.get(key) != entry}
-        overlays.update(overlay)
-        all_resources.extend(addon_resources)
-        all_mods.update(namespaces)
+        imported[filename] = (addon_resources, namespaces, overlay)
         addon_output = output.with_name(filename + ".json")
         write_json(addon_output, overlay.values(), addon_items)
         print(f"Wrote {len(overlay)} addon recipes and {len(addon_items)} addon items to {addon_output}")
-    if all(jar for jar, *_ in addons):
-        combined = build_catalog(all_resources, all_mods)
-        compatibility = [entry for key, entry in combined.items() if (recipes | overlays).get(key) != entry]
-        write_json(output.with_name("addon-compatibility.json"), compatibility)
+    for pair, name in (
+        (("aeronautics-1.3.3", "createaddition-1.7.2"), "addon-compatibility"),
+        (("createaddition-1.7.2", "createdieselgenerators-1.3.16"), "diesel-createaddition-compatibility"),
+    ):
+        if all(key in imported for key in pair):
+            (first, first_mods, first_overlay), (second, second_mods, second_overlay) = map(imported.get, pair)
+            combined = build_catalog(resources + first + second, mods | first_mods | second_mods)
+            standalone = recipes | first_overlay | second_overlay
+            write_json(output.with_name(name + ".json"),
+                       [entry for key, entry in combined.items() if standalone.get(key) != entry])
     durations = {}
     for kind in ("cutting", "milling", "crushing"):
         prefix = f"create:{kind}/"

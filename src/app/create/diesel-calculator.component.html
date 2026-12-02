@@ -1,0 +1,140 @@
+<main class="workbench workshop">
+  @switch (tool) {
+    @case ('pumpjack') {
+      <app-input-side>
+        <div class="calculator-fields">
+          <app-number id="crank-rpm" [min]="0" [max]="256" [(value)]="rpm">Crank RPM</app-number>
+          <app-number id="head-distance" [min]="1" [max]="64" [(value)]="head">Head arm length</app-number>
+          <app-number id="link-distance" [min]="4" [max]="16" [(value)]="linkage">Crank linkage arm length</app-number>
+          <app-number id="oil-reserve" [min]="0" [max]="10000000" [unit]="'buckets'" [(value)]="reserve">Oil left in chunk</app-number>
+        </div>
+        <label class="calculator-checkbox"><input type="checkbox" [(ngModel)]="largeCrank"> Large crank stroke</label>
+        <label class="calculator-checkbox"><input type="checkbox" [(ngModel)]="infinite"> Infinite oil chunk</label>
+      </app-input-side>
+      <app-output-side>
+        @if (oil; as result) {
+          <div class="tool-metrics">
+            <div><span>Max crude oil per turn</span><strong>{{ result.yieldPerTurn | number }} <small>mB</small></strong></div>
+            <div><span>Crude oil output</span><strong>{{ result.rate | number: '1.0-2' }} <small>mB/min</small></strong></div>
+            <div class="stress-metric"><span>Crank stress load</span><strong>{{ result.stress | number }} <small>SU</small></strong></div>
+            @if (result.rate > 0) {
+              <div><span>Time to deplete this chunk</span>
+                <strong>{{ infinite ? 'Infinite' : (result.duration | number: '1.0-2') }}
+                  @if (!infinite) { <small>min</small> }
+                </strong>
+              </div>
+            }
+          </div>
+        }
+        <section class="tool-panel">
+          <h2>Oil extraction</h2>
+          <p>Find an oil chunk with an Oil Scanner. Run a straight vertical pipe from the Pumpjack Hole to an oil-deposit block. Keep the hole under the Pumpjack Head and the crank linkage in the same horizontal plane as the bearing.</p>
+          <p>Measure both arm lengths from the main bearing. A large crank doubles the amount per turn. Extraction starts at 8 RPM and tops out at 64 RPM. The 8,000 mB hole buffer must be emptied by pipe to sustain that rate. Pumps in one chunk share its reserve.</p>
+          <p>Default worldgen discards deposits below 4,000 buckets. Deposits above 10,000 buckets are infinite. Feed crude oil to a <a routerLink="/distillation-tower">Distillation Tower</a>.</p>
+        </section>
+      </app-output-side>
+    }
+    @case ('diesel-burner') {
+      <app-input-side>
+        <app-fuel-picker [options]="fuels()" [storageKey]="tool" [(value)]="fuelItem" />
+        <div class="calculator-fields">
+          <app-number id="valve" [min]="0" [max]="100" [unit]="'%'" [(value)]="valve">Valve opening</app-number>
+          <app-number id="burner-redstone" [min]="0" [max]="15" [(value)]="signal">Redstone signal</app-number>
+        </div>
+      </app-input-side>
+      <app-output-side>
+        @if (burner; as result) {
+          <div class="tool-metrics">
+            <div><span>Recipe heat</span><strong>{{ result.state }}</strong></div>
+            <div><span>Active boiler heat</span><strong>{{ result.boiler }}</strong></div>
+            <div><span>Fuel demand at 20 TPS</span><strong>{{ result.fuelRate | number: '1.0-2' }} <small>mB/min</small></strong></div>
+          </div>
+        }
+        <section class="tool-panel">
+          <h2>Burner controls</h2>
+          <p>Rotation opens or closes the valve. Redstone overrides the opening when it is stronger. Fuel type and opening determine the heat state. Boiler output is capped at two active heat levels in 1.3.16.</p>
+          <p>Supply liquid through a pipe. The internal tank holds 100 mB. The displayed average fuel rate is capped at 1 mB/tick. A signal of 1 provides superheat with each listed fuel.</p>
+        </section>
+      </app-output-side>
+    }
+    @case ('oil-barrel') {
+      <app-input-side>
+        <div class="calculator-fields">
+          <app-number id="barrel-width" [min]="1" [max]="3" [(value)]="barrelWidth">Barrel cross-section width</app-number>
+          <app-number id="barrel-length" [min]="1" [max]="barrelWidth * 4" [(value)]="barrelLength">Barrel length</app-number>
+          <app-number id="canister-capacity-level" [min]="0" [max]="3" [(value)]="canisterCapacityLevel">Canister Capacity enchantment</app-number>
+        </div>
+      </app-input-side>
+      <app-output-side>
+        <div class="tool-metrics">
+          <div><span>Oil Barrel capacity</span><strong>{{ barrelBlocks * 8 | number }} <small>buckets</small></strong></div>
+          <div><span>Canister capacity</span><strong>{{ canisterCapacity }} <small>buckets</small></strong></div>
+        </div>
+        <section class="tool-panel">
+          <h2>Fluid storage</h2>
+          <p>Oil Barrels form a horizontal tank. Each block holds eight buckets with default Create settings. A barrel can be up to four times as long as its cross-section is wide.</p>
+          <p class="machine-label"><img class="machine-icon" [src]="canisterIcon" alt="">Canisters can be filled from a pipe or by a Spout when placed in the world. The Capacity enchantment adds one bucket per level.</p>
+        </section>
+      </app-output-side>
+    }
+    @default {
+      <app-input-side>
+        @if (labels.length) {
+          <app-enum id="recipe" [values]="labels" [(value)]="recipeIndex">{{ distilling ? 'Heat state' : 'Recipe' }}</app-enum>
+        }
+        @if (bulk || distilling) {
+          <div class="calculator-fields">
+            <app-number id="width" [min]="1" [max]="3" [(value)]="width">{{ distilling ? 'Tower width' : 'Fermenter width' }}</app-number>
+            @if (bulk) {
+              <app-number id="height" [min]="1" [max]="8" [(value)]="height">Fermenter height</app-number>
+            } @else {
+              <app-number id="heaters" [min]="1" [max]="width * width" [(value)]="heaters">Heaters at the highest heat</app-number>
+            }
+          </div>
+        }
+      </app-input-side>
+      <app-output-side>
+        @if (recipe; as selected) {
+          @if (operations; as result) {
+            <div class="tool-metrics">
+              <div><span>Cycle</span><strong>{{ result.cycle }} <small>ticks</small></strong></div>
+              <div><span>Batches per cycle</span><strong>{{ result.batches }}</strong></div>
+            </div>
+          }
+          <section class="tool-panel">
+            <h2>Recipe rates at 20 TPS</h2>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th scope="col">Material</th><th scope="col">Per minute</th></tr></thead>
+                <tbody>
+                  @for (input of selected.inputs; track $index) {
+                    <tr><th scope="row"><span class="machine-label">
+                      <app-item-icon [item]="input.choices[0]" [atlas]="atlas" /> {{ itemName(input.choices[0]) }}
+                      @if (input.choices.length > 1) { <small>+{{ input.choices.length - 1 }} alternatives</small> }
+                    </span></th><td>{{ input.amount * operations.rate | number: '1.0-2' }} {{ unit(input.choices[0]) }} in</td></tr>
+                  }
+                  @for (output of products; track output.item) {
+                    <tr><th scope="row"><span class="machine-label">
+                      <app-item-icon [item]="output.item" [atlas]="atlas" /> {{ itemName(output.item) }}
+                    </span></th><td>{{ output.rate | number: '1.0-2' }} {{ unit(output.item) }} out</td></tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            @if (selected.heat) { <p>Required heat: {{ selected.heat }}.</p> }
+            @if (distilling) {
+              <p>Apply Distillation Controllers to a formed Fluid Tank. Conversion consumes one controller per tank block and requires at least three layers by default. Feed crude oil into the bottom layer and pipe both products from the two layers above it. Keep both outputs open.</p>
+              <p>Each cycle runs one batch per heater at the highest heat state under the tower. The tower selects the superheated recipe when that state is available.</p>
+            } @else if (bulk) {
+              <p>A wider fermenter processes more batches side by side. Taller or wider builds shorten the cycle. Supply fluids by pipe and extract outputs continuously. A heat recipe uses the hottest heater below the fermenter.</p>
+            } @else {
+              <p>Place and close a Basin Lid over a Basin. Each cycle processes one batch without rotational power. Keep the basin supplied and extract its outputs.</p>
+            }
+          </section>
+        }
+      </app-output-side>
+    }
+  }
+  @if (error) { <p class="tool-notice" role="alert">Could not load the add-on recipes.</p> }
+  <p class="tool-note source-note"><a [href]="source" target="_blank" rel="noopener">Create Diesel Generators · 1.3.16</a></p>
+</main>

@@ -1,4 +1,5 @@
 import { ADDONS, type AddonId } from './addons';
+import { bulkFermentingTicks, pumpjackTicks } from './diesel';
 import {
   crafterTicks, crushingTicks, deployerBeltTicks, DRAIN_TICKS, fanBeltTicks, millstoneTicks,
   mixerTicks, rollingTicks, chargeTicks, OPERATIONS_PER_MINUTE, optimizedDrillTicks, pressTicks, sawTicks, SPOUT_TICKS
@@ -35,6 +36,11 @@ export const MACHINES = {
   crystallization: { label: 'Levitite crystallization', stress: 0 },
   rolling: { label: 'Rolling Mill', stress: 8 },
   charging: { label: 'Tesla Coil', stress: 0 },
+  pumpjack: { label: 'Pumpjack', stress: 16 },
+  distillation: { label: 'Distillation Tower', stress: 0 },
+  basin_fermenting: { label: 'Basin Lid', stress: 0 },
+  bulk_fermenting: { label: 'Bulk Fermenter', stress: 0 },
+  casting: { label: 'Spout · mold casting', stress: 0 },
   sequence: { label: 'Sequenced Assembly', stress: 0 },
 } satisfies Record<string, { label: string; stress: number }>;
 
@@ -101,6 +107,7 @@ export function itemName(id: string): string {
     return itemName(base) + ' · ' + itemName(contents);
   }
   if (id.startsWith('fluid:')) return itemName(id.slice(6));
+  if (id === 'createdieselgenerators:wood_chip') return 'Wood Chips';
   if (id.startsWith('#')) return '#' + id.split(':').at(-1);
   return id.split(':').at(-1)!.replace(/(^|[_/])([a-z])/g, (_, space, letter) => (space ? ' ' : '') + letter.toUpperCase());
 }
@@ -154,6 +161,10 @@ interface AddonCatalog {
 
 const catalogs = new Map<string, Promise<RecipeCatalog>>();
 const addonData = new Map<string, Promise<AddonCatalog>>();
+const compatibilityCatalogs = [
+  { addons: ['aeronautics', 'createaddition'], name: 'addon-compatibility' },
+  { addons: ['createaddition', 'createdieselgenerators'], name: 'diesel-createaddition-compatibility' },
+] as const;
 
 async function readCatalog<T>(name: string): Promise<T> {
   const response = await fetch(new URL('assets/data/' + name + '.json', document.baseURI));
@@ -181,12 +192,13 @@ export function loadCatalog(active: readonly AddonId[] = []): Promise<RecipeCata
     ? Promise.all([
       loadCatalog(),
       Promise.all(addons.map(addon => readAddon(addon.catalog))),
-      addons.length === ADDONS.length ? readCatalog<Recipe[]>('addon-compatibility') : Promise.resolve([]),
+      Promise.all(compatibilityCatalogs.filter(pair => pair.addons.every(id => active.includes(id)))
+        .map(pair => readCatalog<Recipe[]>(pair.name))),
     ]).then(([base, mods, compatibility]) => {
       const recipes = new Map(base.recipes
         .filter(recipe => !(recipe.farm || recipe.generator || recipe.bottomless))
         .map(recipe => [recipe.id, recipe]));
-      for (const recipe of [...mods.flatMap(mod => mod.recipes), ...compatibility]) recipes.set(recipe.id, recipe);
+      for (const recipe of [...mods.flatMap(mod => mod.recipes), ...compatibility.flat()]) recipes.set(recipe.id, recipe);
       return new RecipeCatalog([...recipes.values()], mods.flatMap(mod => mod.items), active.includes('aeronautics'));
     })
     : readCatalog<Recipe[]>('create-6.0.10').then(recipes => new RecipeCatalog(recipes))
@@ -242,7 +254,12 @@ function stepTicks(machine: TimedMachine, duration: number, settings: MachineSet
     case 'saw': return sawTicks(rpm, duration || 50, batch);
     case 'deployer': return deployerBeltTicks(rpm, beltRpm);
     case 'crafter': return crafterTicks(rpm, 1);
-    case 'spout': return SPOUT_TICKS;
+    case 'spout':
+    case 'casting': return SPOUT_TICKS;
+    case 'pumpjack': return pumpjackTicks(rpm);
+    case 'distillation':
+    case 'basin_fermenting': return duration;
+    case 'bulk_fermenting': return bulkFermentingTicks(duration, 1, 1);
     case 'drain': return DRAIN_TICKS;
     case 'splashing':
     case 'fan_blasting':

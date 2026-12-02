@@ -1,8 +1,10 @@
 .tab-groups {
+  --resources-width: 80px;
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) minmax(80px, 1fr) minmax(80px, 1fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) minmax(var(--resources-width), 1fr) minmax(80px, 1fr);
   gap: 13px 16px;
 }
+.extra-resources { --resources-width: 144px; }
 
 .processing { grid-column: 1 / -1; }
 
@@ -81,6 +83,7 @@ img {
 
 @media (max-width: 880px) {
   .tab-groups { grid-template-columns: minmax(0, 1fr) repeat(2, minmax(60px, auto)); gap: 10px; }
+  .extra-resources { grid-template-columns: minmax(0, 1fr) minmax(126px, auto) minmax(60px, auto); }
   .logistics { grid-column: 1 / -1; }
   .tile-list { gap: 3px; }
 }
@@ -94,12 +97,3 @@ img {
 @media (prefers-reduced-motion: reduce) {
   .tool-tile:active .tab { animation: none; }
 }
-
-.addons-menu {
-  margin: 8px 0 0;
-  color: var(--secondaryTextColor);
-  font-size: 13px;
-}
-.addons-menu summary { width: fit-content; cursor: pointer; }
-.addon-options { display: flex; flex-wrap: wrap; gap: .6rem 1rem; margin-top: .5rem; }
-.addon-options label { display: inline-flex; gap: .35rem; align-items: center; }

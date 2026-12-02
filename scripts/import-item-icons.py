@@ -35,6 +35,12 @@ ADDITION_TABS = {
 AERONAUTICS_TABS = {
     "portable-engine": "simulated:item/red_portable_engine",
 }
+DIESEL_TABS = {
+    name: "createdieselgenerators:item/" + name.replace("-", "_")
+    for name in ("diesel-engine", "large-diesel-engine", "huge-diesel-engine", "pumpjack-crank",
+                 "distillation-controller", "bulk-fermenter", "basin-lid", "oil-barrel", "canister")
+}
+DIESEL_TABS["diesel-burner"] = "createdieselgenerators:item/burner"
 BURNER_STATES = {
     "-passive": "inert",
     "": "idle",
@@ -93,6 +99,7 @@ def main():
     parser.add_argument("minecraft_client_jar", type=Path)
     parser.add_argument("--createaddition", type=Path, help="Local Crafts & Additions 1.7.2 JAR")
     parser.add_argument("--aeronautics", type=Path, help="Local Create Aeronautics 1.3.3 bundled JAR")
+    parser.add_argument("--diesel", type=Path, help="Local Create Diesel Generators 1.3.16 JAR")
     args = parser.parse_args()
     base_sources = [args.create_checkout / "src" / name / "resources" for name in ("main", "generated")]
     materials = {"fluid:minecraft:water", "fluid:minecraft:lava", "fluid:minecraft:milk"}
@@ -106,10 +113,11 @@ def main():
         vanilla = stack.enter_context(ZipFile(args.minecraft_client_jar))
         archives = {"minecraft": vanilla}
         materials.update(models_in(vanilla, {"minecraft"}))
-        if args.createaddition:
-            addon = stack.enter_context(ZipFile(args.createaddition))
-            archives["createaddition"] = addon
-            materials.update(models_in(addon, {"createaddition"}))
+        for path, namespace in ((args.createaddition, "createaddition"), (args.diesel, "createdieselgenerators")):
+            if path:
+                addon = stack.enter_context(ZipFile(path))
+                archives[namespace] = addon
+                materials.update(models_in(addon, {namespace}))
         if args.aeronautics:
             bundle = stack.enter_context(ZipFile(args.aeronautics))
             for path in bundle.namelist():
@@ -165,7 +173,10 @@ def main():
             base, _, suffix = item.partition("[")
             if base == "fluid:create:potion" and suffix.endswith((";splash]", ";lingering]")):
                 base = "minecraft:" + suffix.split(";")[-1].removesuffix("]") + "_potion"
-            image = sprite(base)
+            if base == "createdieselgenerators:mold" and suffix:
+                image = renderer.render(base.replace(":", ":item/") + "/" + suffix[:-1], TILE, item)
+            else:
+                image = sprite(base)
             if image is not None:
                 pixels = image.tobytes()
                 if pixels not in unique:
@@ -176,6 +187,8 @@ def main():
         tabs = {**BASE_TABS, **(ADDITION_TABS if args.createaddition else {})}
         if args.aeronautics:
             tabs.update(AERONAUTICS_TABS)
+        if args.diesel:
+            tabs.update(DIESEL_TABS)
         for icon, model in tabs.items():
             image = renderer.render(model, ICON_SIZE, model.replace(":item/", ":"))
             if image is None:

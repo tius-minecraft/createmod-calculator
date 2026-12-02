@@ -135,10 +135,11 @@ export function chuteTravelTicks(motion: number): number {
 }
 
 export const PORTABLE_ENGINE_FUELS = [
-  { label: 'Coal / charcoal', ticks: 1600, boost: 1 },
-  { label: 'Block of Coal', ticks: 16000, boost: 1 },
-  { label: 'Lava Bucket', ticks: 20000, boost: 1 },
-  { label: 'Blaze Cake', ticks: 6400, boost: 2 },
+  { item: 'minecraft:coal', label: 'Coal / charcoal', ticks: 1600, boost: 1 },
+  { item: 'minecraft:coal_block', label: 'Block of Coal', ticks: 16000, boost: 1 },
+  { item: 'minecraft:lava_bucket', label: 'Lava Bucket', ticks: 20000, boost: 1 },
+  { item: 'create:blaze_cake', label: 'Blaze Cake', ticks: 6400, boost: 2 },
+  { item: 'createdieselgenerators:wood_chip', label: 'Wood Chips', ticks: 200, boost: 1 },
 ] as const;
 
 export const PORTABLE_ENGINE = { id: 'portable', label: 'Portable Engine', rpm: 32, su: 2048 } as const;
@@ -164,11 +165,6 @@ export function rollingTicks(rpm: number): number {
 export function chargeTicks(energy: number, recipeRate: number): number {
   return Math.max(1, Math.ceil(energy / Math.min(2000, recipeRate)));
 }
-
-export const LIQUID_BURNER_FUELS = [
-  { item: 'fluid:createaddition:bioethanol', ticks: 24000, heat: 'Superheated' },
-  { item: 'fluid:minecraft:lava', ticks: 20000, heat: 'Heated' },
-] as const;
 
 export const GENERATORS = [
   { id: 'small', label: 'Water Wheel', rpm: 8, su: 256 },

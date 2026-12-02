@@ -1,4 +1,4 @@
-<div class="tab-groups">
+<div class="tab-groups" [class.extra-resources]="selection.has('createdieselgenerators')">
   @for (group of groups(); track group.id) {
     <nav class="tab-group" [class.processing]="group.id === 'processing'" [class.generators]="group.id === 'generators'"
       [class.logistics]="group.id === 'logistics'" [attr.aria-label]="group.label">
@@ -18,11 +18,19 @@
 </div>
 
 <details class="addons-menu">
-  <summary>Add-ons@if (selection.active().length) { ({{ selection.active().length }}) }</summary>
+  <summary>
+    <span class="addons-symbol" aria-hidden="true"><img src="assets/icons/cogwheel.png" alt=""><b>+</b></span>
+    <span>Add-ons</span>
+    @if (selection.active().length) { <span class="addons-count">{{ selection.active().length }}</span> }
+  </summary>
   <div class="addon-options">
     @for (addon of addons; track addon.id) {
-      <label><input #checkbox type="checkbox" [checked]="selection.has(addon.id)"
-        (change)="toggleAddon(addon.id, checkbox.checked)"> {{ addon.name }}</label>
+      <label>
+        <img [src]="'assets/icons/addon-' + addon.id + '.webp'" alt="" width="34" height="34">
+        <span>{{ addon.name }}</span>
+        <input #checkbox type="checkbox" [checked]="selection.has(addon.id)"
+          (change)="toggleAddon(addon.id, checkbox.checked)">
+      </label>
     }
   </div>
 </details>

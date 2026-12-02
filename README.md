@@ -64,12 +64,19 @@ To refresh the offline catalog and calculator presets, pass a checkout of the Cr
 ```sh
 unzip -p server.jar META-INF/versions/1.21.1/server-1.21.1.jar > minecraft-data.jar
 python3 scripts/import-recipes.py /path/to/Create minecraft-data.jar neoforge-21.1.219-universal.jar \
-  --aeronautics create-aeronautics-bundled-1.21.1-1.3.3.jar --createaddition createaddition-1.7.2.jar
+  --aeronautics create-aeronautics-bundled-1.21.1-1.3.3.jar --createaddition createaddition-1.7.2.jar \
+  --diesel createdieselgenerators-1.21.1-1.3.16.jar
 ```
 
 The pinned Minecraft brewing table in `scripts/data/brewing-1.21.1.json` follows `PotionBrewing` in the official Minecraft 1.21.1 server with Mojang mappings, including both branches of `addStartMix`. Create generates those mixes for each of the three bottle types and adds conversions for its two bottle-type transitions. [Create PotionMixingRecipes](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/fluids/potion/PotionMixingRecipes.java).
 
 The app retains its [GPL-3.0 license](LICENSE). Create recipe data is derived from the [Create source catalog](https://github.com/Creators-of-Create/Create/tree/mc1.21.1-6.0.10/src/generated/resources/data/create/recipe), with the [Create MIT notice](LICENSE.create).
+
+### Create Diesel Generators
+
+The add-on switch loads the NeoForge 1.21.1 release, 1.3.16. The planner imports its recipes, tags, molds and liquid containers. A standard Pumpjack with equal arms supplies crude oil. The planner sizes distillation with a 1×1×3 tower and one heater, and sizes bulk fermentation with a single block. It shares the oil input and tower between diesel and gasoline when both use the same recipe. The machine tabs calculate rates for other dimensions, heat states and crank settings. [Release JAR](https://modrinth.com/mod/create-diesel-generators/version/yzsE99E2) · [1.3.16 source](https://github.com/george8188625/Create-Diesel-Generators/tree/150ff6ea6b809e6c7ce7138df5c7be9fbf807c15) · [MIT notice](LICENSE.dieselgenerators).
+
+Engine output, throttle and the standard turbocharger multiplier follow the 1.3.16 fuel registry and server config. With Crafts & Additions enabled, Seed Oil is a Plant Oil alternative in the diesel engines and burner. The Liquid Blaze Burner uses that add-on's liquid-burning recipes for Diesel Generators fluids, including Crude Oil. [Diesel Generators fuel registry](https://github.com/george8188625/Create-Diesel-Generators/tree/150ff6ea6b809e6c7ce7138df5c7be9fbf807c15/src/main/resources/data/createdieselgenerators/createdieselgenerators/fuel_type) · [Crafts & Additions release](https://modrinth.com/mod/createaddition/version/hsjVajlP).
 
 ### Ponder recordings
 
@@ -82,9 +89,12 @@ The planner atlas and updated tab icons are rendered offline by `scripts/import-
     python3 -m pip install Pillow numpy
     python3 scripts/import-item-icons.py /path/to/Create minecraft-client.jar \
       --createaddition createaddition-1.7.2.jar \
-      --aeronautics create-aeronautics-bundled-1.21.1-1.3.3.jar
+      --aeronautics create-aeronautics-bundled-1.21.1-1.3.3.jar \
+      --diesel createdieselgenerators-1.21.1-1.3.16.jar
 
 The add-on options read models from the official release JARs. The repository stores the rendered PNGs and the renderer. [Create Aeronautics 1.3.3](https://modrinth.com/mod/create-aeronautics/version/demX2roU) · [Create Crafts & Additions 1.7.2](https://modrinth.com/mod/createaddition/version/hsjVajlP).
+
+The Add-ons menu uses each project's published Modrinth icon. [Create Aeronautics](https://modrinth.com/mod/create-aeronautics) · [Create Crafts & Additions](https://modrinth.com/mod/createaddition) · [Create Diesel Generators](https://modrinth.com/mod/create-diesel-generators).
 
 The Blaze Burner icons combine the block model with the in-world head and rod models for passive, heated and superheated states. Liquid Blaze Burner icons also include the Crafts & Additions liquid hat. [Create Blaze Burner renderer](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/processing/burner/BlazeBurnerRenderer.java).
 

@@ -3,7 +3,10 @@ import { Component, effect, inject, OnInit } from '@angular/core';
 import { DecimalPipe, PercentPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { DEFAULT_MAX_RPM } from '../create/kinetics';
+import { DEFAULT_MAX_RPM, OPERATIONS_PER_MINUTE, portableEnginePower } from '../create/kinetics';
+import { dieselEngineType, dieselPower } from '../create/diesel';
+import { FuelPickerComponent } from '../create/fuel-picker.component';
+import { dieselFuels, portableFuels } from '../create/fuels';
 import { itemName, loadCatalog, MACHINES, materialUnit, type Recipe, RecipeCatalog, recipeName } from '../create/recipes';
 import { MACHINE_ICONS, iconPath } from '../create/tool-icons';
 import { ALL_GENERATORS, GENERATOR_ADDONS, generatorRoute, type GeneratorId } from '../create/calculator-tabs';
@@ -36,11 +39,13 @@ const EXAMPLES: PlanExample[] = [
   }},
   { item: 'minecraft:wheat', rate: 2, title: 'Wheat farm', recipes: { 'minecraft:wheat': 'planner:farm/wheat' } },
   { item: 'minecraft:oak_log', rate: 8, title: 'Oak farm', recipes: { 'minecraft:oak_log': 'planner:farm/oak_tree' } },
+  { item: 'fluid:createdieselgenerators:diesel', rate: 1000, title: 'Diesel from crude oil', addon: 'createdieselgenerators' },
+  { item: 'fluid:createdieselgenerators:biodiesel', rate: 1000, title: 'Biodiesel', addon: 'createdieselgenerators' },
 ];
 
 @Component({
   standalone: true,
-  imports: [FormsModule, DecimalPipe, PercentPipe, RouterLink, ItemIconComponent, PlanGraphComponent],
+  imports: [FormsModule, DecimalPipe, PercentPipe, RouterLink, FuelPickerComponent, ItemIconComponent, PlanGraphComponent],
   templateUrl: './planner.component.html',
 })
 export class PlannerComponent implements OnInit {
@@ -82,6 +87,7 @@ export class PlannerComponent implements OnInit {
   showSettings = false;
   showProducts = false;
   generator: GeneratorId = 'large';
+  generatorFuel = '';
   readonly generatorRoute = generatorRoute;
 
   constructor() {
@@ -149,7 +155,29 @@ export class PlannerComponent implements OnInit {
 
   get generatorCount() {
     const source = this.generatorTypes.find(source => source.id === this.generator);
-    return Math.ceil((this.plan?.stress ?? 0) / (source?.su || 1));
+    const capacity = this.generatorFuelStats?.su ?? source?.su ?? 1;
+    return Math.ceil((this.plan?.stress ?? 0) / capacity);
+  }
+
+  get generatorFuelOptions() {
+    if (dieselEngineType(this.generator)) return dieselFuels(this.addons.active());
+    return this.generator === 'portable' ? portableFuels(this.addons.active()) : [];
+  }
+
+  get generatorFuelStats() {
+    const active = this.addons.active();
+    const engine = dieselEngineType(this.generator);
+    if (engine) {
+      const options = dieselFuels(active);
+      const fuel = options.find(option => option.item === this.generatorFuel) ?? options[0];
+      return fuel && { item: fuel.item, ...dieselPower(fuel, engine, 1, 0, false) };
+    }
+    if (this.generator === 'portable') {
+      const options = portableFuels(active);
+      const fuel = options.find(option => option.item === this.generatorFuel) ?? options[0];
+      return { item: fuel.item, ...portableEnginePower(fuel), fuelRate: OPERATIONS_PER_MINUTE / fuel.ticks };
+    }
+    return undefined;
   }
 
   view(item: string, scroll = false) {

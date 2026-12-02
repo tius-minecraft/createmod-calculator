@@ -1,15 +1,15 @@
 <main class="workbench workshop">
-  @if (liquid) {
-    <app-input-side>
-      <app-enum id="fuel" [values]="fuelOptions" [(value)]="fuelIndex">Fuel</app-enum>
-    </app-input-side>
-  }
+  <app-input-side>
+    <app-fuel-picker [options]="fuelOptions()" [storageKey]="tool" [legacyItems]="legacyFuels" [(value)]="fuelItem" />
+  </app-input-side>
   <app-output-side>
+    <div class="tool-metrics">
+      <div><span>Heat</span><strong>{{ fuel.heat }}</strong></div>
+      <div><span>{{ liquid ? 'Burn time per 100 mB' : 'Burn time per fuel item' }}</span><strong>{{ burnSeconds | number }} <small>s</small></strong></div>
+      <div><span>Per burner for continuous heat</span><strong>{{ fuelRate | number: '1.0-3' }}
+        <small>{{ liquid ? 'mB/min' : 'items/min' }}</small></strong></div>
+    </div>
     @if (liquid) {
-      <div class="tool-metrics">
-        <div><span>Heat</span><strong>{{ fuel.heat }}</strong></div>
-        <div><span>Per burner for continuous heat</span><strong>{{ fuelRate | number }} <small>mB/min</small></strong></div>
-      </div>
       <p>Fit a Straw to a Blaze Burner and feed it through a pipe. The burner consumes 100 mB at a time and holds up to 1,000 mB by default.</p>
     }
 

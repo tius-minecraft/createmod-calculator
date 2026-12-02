@@ -18,7 +18,7 @@
     }
     @case ('portable') {
       <app-input-side>
-        <app-enum id="fuel" [values]="fuelOptions" [(value)]="fuelIndex">Fuel</app-enum>
+        <app-fuel-picker [options]="fuelOptions()" storageKey="portable-engine" [legacyItems]="legacyFuels" [(value)]="fuelItem" />
       </app-input-side>
     }
     @case ('electric') {
@@ -32,11 +32,37 @@
       </app-input-side>
     }
   }
+  @if (engine) {
+    <app-input-side>
+      <app-fuel-picker [options]="dieselOptions()" [storageKey]="generator.id" [(value)]="fuelItem" />
+      <div class="calculator-fields">
+        <app-number id="redstone-signal" [min]="0" [max]="15" [(value)]="signal">Analog redstone signal</app-number>
+        @if (engine === 'modular') {
+          <app-number id="engine-blocks" [min]="1" [max]="21" [(value)]="engineBlocks">Connected engine blocks</app-number>
+        }
+      </div>
+      @if (engine !== 'huge') {
+        <label class="calculator-checkbox"><input type="checkbox" [(ngModel)]="turbo"> Turbocharger</label>
+      }
+    </app-input-side>
+  }
   <app-output-side>
     @if (power; as result) {
-      <app-number id="output-rpm" [readonly]="true" [persist]="false" [value]="result.rpm" [unit]="'RPM'">Output RPM</app-number>
+      <app-number id="output-rpm" [readonly]="true" [persist]="false" [value]="decimal(result.rpm)!" [unit]="'RPM'">Output RPM</app-number>
       <app-number id="capacity" [readonly]="true" [persist]="false" [value]="decimal(result.su)!"
         [unit]="'SU'" [stress]="true">Stress capacity</app-number>
+    }
+    @if (dieselResult; as result) {
+      <app-number id="diesel-rate" [readonly]="true" [persist]="false" [value]="decimal(result.fuelRate)!" [unit]="'mB/min'">Fuel demand at 20 TPS</app-number>
+      <app-info>
+        Pipe in the selected liquid fuel. With default analog control, signal 0 gives full power and signal 15 stops the engine.
+        @switch (engine) {
+          @case ('modular') { A line of up to 21 blocks shares one output. Capacity and fuel use scale with the number of blocks. }
+          @case ('huge') { The engine drives a Powered Engine Shaft. The figures are for one engine on its own shaft. }
+          @default { The engine can be mounted horizontally or vertically. }
+        }
+        @if (engine !== 'huge') { A turbocharger doubles RPM and capacity with the default fuel-use multiplier of 1. }
+      </app-info>
     }
     @switch (generator.id) {
       @case ('portable') {

@@ -25,9 +25,9 @@ export function loadItemAtlas(): Promise<ItemAtlas> {
   selector: 'app-item-icon',
   standalone: true,
   template: '@if (atlas && index !== undefined) {<span [style.background-image]="image" [style.background-size]="size" [style.background-position]="position"></span>}',
-  host: { 'aria-hidden': 'true' },
+  host: { 'aria-hidden': 'true', '[style.--item-pixels]': 'pixels + "px"' },
   styles: [`
-    :host { display: inline-flex; flex: 0 0 20px; width: 20px; height: 20px; }
+    :host { display: inline-flex; flex: 0 0 var(--item-pixels); width: var(--item-pixels); height: var(--item-pixels); }
     span { width: 100%; height: 100%; image-rendering: pixelated; background-repeat: no-repeat; }
     :host:empty { display: none; }
   `],
@@ -35,6 +35,7 @@ export function loadItemAtlas(): Promise<ItemAtlas> {
 export class ItemIconComponent {
   @Input({ required: true }) item!: string;
   @Input() atlas?: ItemAtlas;
+  @Input() pixels = 20;
 
   readonly image = 'url("assets/data/item-icons.png")';
 
@@ -45,7 +46,7 @@ export class ItemIconComponent {
   }
 
   get size() {
-    return this.atlas ? this.atlas.columns * 20 + 'px ' + this.atlas.rows * 20 + 'px' : '';
+    return this.atlas ? this.atlas.columns * this.pixels + 'px ' + this.atlas.rows * this.pixels + 'px' : '';
   }
 
   get position() {
@@ -53,6 +54,6 @@ export class ItemIconComponent {
     if (!this.atlas || index === undefined) return '';
     const column = index % this.atlas.columns;
     const row = Math.floor(index / this.atlas.columns);
-    return -column * 20 + 'px ' + -row * 20 + 'px';
+    return -column * this.pixels + 'px ' + -row * this.pixels + 'px';
   }
 }

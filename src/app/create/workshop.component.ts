@@ -38,6 +38,7 @@ export class WorkshopComponent {
   readonly spoutTicks = SPOUT_TICKS;
   readonly drainTicks = DRAIN_TICKS;
   readonly Infinity = Number.POSITIVE_INFINITY;
+  readonly dieselEnabled = () => this.addons.has('createdieselgenerators');
 
   mode = 0;
   slots = 9;

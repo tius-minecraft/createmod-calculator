@@ -1,11 +1,12 @@
 import { DecimalPipe } from '@angular/common';
-import { Component, inject } from '@angular/core';
+import { Component, computed, inject } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { EnumComponent } from '../calculator/shared/enum/enum.component';
 import { InputSideComponent } from '../calculator/shared/input-side/input-side.component';
 import { OutputSideComponent } from '../calculator/shared/output-side/output-side.component';
-import { LIQUID_BURNER_FUELS, OPERATIONS_PER_MINUTE } from './kinetics';
-import { itemName } from './recipes';
+import { Addons } from './addons';
+import { FuelPickerComponent } from './fuel-picker.component';
+import { blazeFuels, LEGACY_LIQUID_FUELS, liquidBurnerFuels } from './fuels';
+import { OPERATIONS_PER_MINUTE } from './kinetics';
 import { iconPath } from './tool-icons';
 
 const HEAT_STATES = [
@@ -16,20 +17,28 @@ const HEAT_STATES = [
 
 @Component({
   standalone: true,
-  imports: [DecimalPipe, EnumComponent, InputSideComponent, OutputSideComponent, RouterLink],
+  imports: [DecimalPipe, FuelPickerComponent, InputSideComponent, OutputSideComponent, RouterLink],
   templateUrl: './burner-calculator.component.html',
 })
 export class BurnerCalculatorComponent {
   private readonly data = inject(ActivatedRoute).snapshot.data;
+  private readonly addons = inject(Addons);
+  readonly tool = this.data['tool'] as string;
   readonly liquid = this.data['addon'] === 'createaddition';
   readonly states = HEAT_STATES;
-  readonly fuelOptions = LIQUID_BURNER_FUELS.map(fuel => itemName(fuel.item));
-  fuelIndex = 0;
+  readonly fuelOptions = computed(() => this.liquid
+    ? liquidBurnerFuels(this.addons.active()) : blazeFuels(this.addons.active()));
+  readonly legacyFuels = this.liquid ? LEGACY_LIQUID_FUELS : [];
+  fuelItem = '';
 
-  get fuel() { return LIQUID_BURNER_FUELS[this.fuelIndex] ?? LIQUID_BURNER_FUELS[0]; }
-  get fuelRate() { return 1000 * OPERATIONS_PER_MINUTE / this.fuel.ticks; }
+  get fuel() {
+    const options = this.fuelOptions();
+    return options.find(fuel => fuel.item === this.fuelItem) ?? options[0];
+  }
+  get fuelRate() { return (this.liquid ? 1000 : 1) * OPERATIONS_PER_MINUTE / this.fuel.ticks; }
+  get burnSeconds() { return this.fuel.ticks / (this.liquid ? 200 : 20); }
 
   stateIcon(suffix: string) {
-    return iconPath(this.data['tool'] + suffix);
+    return iconPath(this.tool + suffix);
   }
 }

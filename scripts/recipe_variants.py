@@ -77,7 +77,20 @@ def special_recipes(enabled):
                           ("create:chocolate", "create:chocolate_bucket")):
         yield from bucket_recipes(fluid, bucket)
     if "createaddition" in enabled:
-        yield from bucket_recipes("createaddition:bioethanol", "createaddition:bioethanol_bucket")
+        for item in ("bioethanol", "seed_oil"):
+            yield from bucket_recipes(f"createaddition:{item}", f"createaddition:{item}_bucket")
+    if "createdieselgenerators" in enabled:
+        fluids = ("crude_oil", "diesel", "gasoline", "biodiesel", "ethanol", "plant_oil")
+        for item in (*fluids, *(f"{color}_cement" for color in COLORS)):
+            yield from bucket_recipes(f"createdieselgenerators:{item}", f"createdieselgenerators:{item}_bucket")
+        yield recipe("createdieselgenerators:pumpjack/crude_oil", "pumpjack", [],
+                     "fluid:createdieselgenerators:crude_oil", 1000,
+                     note="One standard crank with equal arm lengths delivers 1,000 mB per turn. Requires a valid oil chunk and an open output.")
+        for mold in ("bar", "bowl", "chain", "lines"):
+            yield recipe(f"createdieselgenerators:mold/{mold}", "manual",
+                         [input_group(1, "createdieselgenerators:mold")],
+                         f"createdieselgenerators:mold[{mold}]",
+                         note="Configure the reusable mold for this shape before placing it in the basin.")
     if "aeronautics" not in enabled:
         return
     yield from dye_recipes("simulated", "portable_engine")

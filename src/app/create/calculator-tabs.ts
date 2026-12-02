@@ -1,12 +1,16 @@
 import type { CalculatorData } from '../calculator/calculator.model';
 import { g_calculatorsData } from '../calculator/constants';
 import { ELECTRIC_MOTOR, GENERATORS, PORTABLE_ENGINE } from './kinetics';
+import { DIESEL_GENERATORS } from './diesel';
 import type { AddonId } from './addons';
 import { iconPath } from './tool-icons';
 
-export const ALL_GENERATORS = [...GENERATORS, PORTABLE_ENGINE, ELECTRIC_MOTOR] as const;
+export const ALL_GENERATORS = [...GENERATORS, PORTABLE_ENGINE, ELECTRIC_MOTOR, ...DIESEL_GENERATORS] as const;
 export type GeneratorId = typeof ALL_GENERATORS[number]['id'];
-export const GENERATOR_ADDONS: Partial<Record<GeneratorId, AddonId>> = { portable: 'aeronautics', electric: 'createaddition' };
+export const GENERATOR_ADDONS: Partial<Record<GeneratorId, AddonId>> = {
+  portable: 'aeronautics', electric: 'createaddition',
+  diesel: 'createdieselgenerators', 'large-diesel': 'createdieselgenerators', 'huge-diesel': 'createdieselgenerators',
+};
 
 export const ADDITION_TABS = [
   { id: 'rolling-mill', name: 'Rolling Mill', iconPath: iconPath('rolling-mill'), group: 'processing' },
@@ -17,6 +21,15 @@ export const ADDITION_TABS = [
 ] satisfies (CalculatorData & { group: string })[];
 
 type OptionalAddonTab = CalculatorData & { addon?: AddonId };
+
+export const DIESEL_TABS = [
+  { id: 'distillation-tower', name: 'Distillation Tower', caption: 'Distillation', iconPath: iconPath('distillation-controller'), group: 'processing' },
+  { id: 'basin-lid', name: 'Basin Fermenting', caption: 'Basin Lid', iconPath: iconPath('basin-lid'), group: 'processing' },
+  { id: 'bulk-fermenter', name: 'Bulk Fermenter', iconPath: iconPath('bulk-fermenter'), group: 'processing' },
+  { id: 'pumpjack', name: 'Pumpjack', iconPath: iconPath('pumpjack-crank'), group: 'farms' },
+  { id: 'oil-barrel', name: 'Oil Barrels & Canisters', caption: 'Oil Storage', iconPath: iconPath('oil-barrel'), group: 'logistics' },
+  { id: 'diesel-burner', name: 'Diesel Generators Burner', caption: 'Fuel Burner', iconPath: iconPath('diesel-burner'), group: 'generators' },
+].map(tab => ({ ...tab, addon: 'createdieselgenerators' as const }));
 
 export const BURNER_TABS = [
   { id: 'blaze-burner', name: 'Blaze Burner', iconPath: iconPath('blaze-burner') },
@@ -34,6 +47,9 @@ const GENERATOR_ROUTES: Record<GeneratorId, { id: string; icon: string; caption?
   creative: { id: 'creative-motor', icon: 'creative-motor' },
   portable: { id: 'portable-engine', icon: 'portable-engine' },
   electric: { id: 'electric-motor', icon: 'electric-motor' },
+  diesel: { id: 'diesel-engine', icon: 'diesel-engine' },
+  'large-diesel': { id: 'large-diesel-engine', icon: 'large-diesel-engine' },
+  'huge-diesel': { id: 'huge-diesel-engine', icon: 'huge-diesel-engine' },
 };
 
 export const GENERATOR_TABS = ALL_GENERATORS.map(generator => {
@@ -83,7 +99,7 @@ export const TAB_GROUPS: { id: string; label: string; tabs: OptionalAddonTab[] }
   { id: 'generators', label: 'Power generators', tabs: [...GENERATOR_TABS, ...BURNER_TABS] },
   { id: 'farms', label: 'Resources', tabs: [FARMS_TAB] },
   { id: 'planning', label: 'Planning', tabs: [PLANNER_TAB] },
-];
+].map(group => ({ ...group, tabs: [...group.tabs, ...DIESEL_TABS.filter(tab => tab.group === group.id)] }));
 
 export const CALCULATOR_TABS = [...TAB_GROUPS.flatMap(group => group.tabs), ...ADDITION_TABS];
 

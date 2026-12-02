@@ -5,11 +5,14 @@ export const ADDONS = [
     url: 'https://modrinth.com/mod/create-aeronautics/version/demX2roU' },
   { id: 'createaddition', name: 'Create Crafts & Additions', catalog: 'createaddition-1.7.2',
     url: 'https://modrinth.com/mod/createaddition/version/hsjVajlP' },
+  { id: 'createdieselgenerators', name: 'Create Diesel Generators', catalog: 'createdieselgenerators-1.3.16',
+    url: 'https://modrinth.com/mod/create-diesel-generators/version/yzsE99E2' },
 ] as const;
 
 export type AddonId = typeof ADDONS[number]['id'];
 const namespaces: Record<string, AddonId> = {
   aeronautics: 'aeronautics', simulated: 'aeronautics', offroad: 'aeronautics', createaddition: 'createaddition',
+  createdieselgenerators: 'createdieselgenerators',
 };
 
 export function materialAddon(material: string): AddonId | undefined {

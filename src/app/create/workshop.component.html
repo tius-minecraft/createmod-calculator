@@ -36,6 +36,9 @@
         <app-number id="target-fluid-demand" [readonly]="true" [persist]="false"
           [value]="decimal(requested * fluidAmount)!" [unit]="'mB/min'">Target fluid demand</app-number>
         <app-info>Enter 0 for unlimited fluid supply. The spout starts at 20 on its timer and can start the next fill when the timer reaches −1. Belt spacing, tank delivery and output clearance affect throughput.</app-info>
+        @if (dieselEnabled()) {
+          <app-info>Diesel Generators adds casting into a Basin with a reusable mold. Chocolate bars use 250 mB per fill. Placed Canisters also accept Spout fills. A single fill is limited to the fluid available in the Spout and the space left in the Canister.</app-info>
+        }
       </app-output-side>
     }
     @case ('sequence') {
