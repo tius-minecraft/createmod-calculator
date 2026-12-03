@@ -1,4 +1,4 @@
-import { add, scale } from './scene.js';
+import { add, scale } from './scene.js?v=2';
 
 const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const negate = a => scale(a, -1);

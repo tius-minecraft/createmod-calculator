@@ -4,8 +4,8 @@ import { Component, OnDestroy } from '@angular/core';
   standalone: true,
   template: `
     <main class="workbench">
-      <div class="section-actions"><a class="tool-button" href="assets/ponder-web/index.html">Open standalone viewer</a></div>
-      <iframe #viewer src="assets/ponder-web/index.html" title="Interactive Create Ponder viewer"
+      <div class="section-actions"><a class="tool-button" href="assets/ponder-web/viewer.html">Open standalone viewer</a></div>
+      <iframe #viewer src="assets/ponder-web/viewer.html" title="Interactive Create Ponder viewer"
         (load)="fit(viewer)"></iframe>
     </main>
   `,
@@ -21,9 +21,12 @@ export class PonderViewerComponent implements OnDestroy {
     this.observer?.disconnect();
     const body = frame.contentDocument?.querySelector('main');
     if (!body) return;
-    this.observer = new ResizeObserver(() => {
+    const resize = () => {
       frame.style.height = Math.ceil(body.getBoundingClientRect().height) + 'px';
-    });
+    };
+    if (typeof ResizeObserver === 'undefined') return;
+    resize();
+    this.observer = new ResizeObserver(resize);
     this.observer.observe(body);
   }
 

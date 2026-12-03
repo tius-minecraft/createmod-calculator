@@ -291,7 +291,7 @@ def main():
     log = record(args.create_checkout, identifiers, list(worlds.values()))
     args.out.mkdir(parents=True, exist_ok=True)
     if args.out.resolve() != PLAYER:
-        for name in ("index.html", "player.js", "scene.js", "renderer.js", "navigation.js"):
+        for name in ("index.html", "viewer.html", "player.js", "scene.js", "renderer.js", "navigation.js"):
             shutil.copyfile(PLAYER / name, args.out / name)
         shutil.copyfile(PLAYER.parent / "fonts/minecraft.otf", args.out / "minecraft.otf")
         style = (PLAYER / "player.css").read_text().replace("../fonts/minecraft.otf", "./minecraft.otf")

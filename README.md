@@ -84,7 +84,7 @@ The recordings were rendered in Minecraft 1.21.1 with Create 6.0.10 and Ponder 1
 
 ### Browser Ponder viewer
 
-The Ponder tab embeds the standalone WebGL player at `assets/ponder-web/index.html`. The exporter reads original NBT structures, blockstates, models and textures. It resolves storyboard methods through Create's registrations and runs their Java bodies with the small SceneBuilder adapter in `scripts/ponder-web/Recorder.java`. Java, Pillow and NumPy are needed during export. Playback runs in a browser with WebGL and supports chapter jumps, scrubbing, and rotating the view.
+The Ponder tab embeds the standalone player at `assets/ponder-web/viewer.html`. Existing links to `assets/ponder-web/index.html` forward to this viewer with their scene and timestamp. The exporter reads original NBT structures, blockstates, models and textures. It resolves storyboard methods through Create's registrations and runs their Java bodies with the small SceneBuilder adapter in `scripts/ponder-web/Recorder.java`. Java, Pillow and NumPy are needed during export. Playback runs in a browser with WebGL and supports chapter jumps, scrubbing, and rotating the view.
 
 ```sh
 python3 scripts/ponder-web/export.py /path/to/Create minecraft-client.jar

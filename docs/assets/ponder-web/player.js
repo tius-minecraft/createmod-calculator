@@ -1,10 +1,10 @@
-import { installNavigation } from './navigation.js';
-import { Renderer } from './renderer.js';
-import { add, chapters, clamp, sample, seconds } from './scene.js';
+import { installNavigation } from './navigation.js?v=2';
+import { Renderer } from './renderer.js?v=2';
+import { add, chapters, clamp, sample, seconds } from './scene.js?v=2';
 
 const byId = id => document.getElementById(id);
 const viewport = byId('viewport'), toggle = byId('toggle');
-const seek = byId('seek'), time = byId('time'), status = byId('status'), resetView = byId('reset-camera');
+const seek = byId('seek'), time = byId('time'), resetView = byId('reset-camera');
 const overlay = byId('effects'), pen = overlay.getContext('2d');
 const inspector = byId('inspect-blocks'), inspection = byId('inspect-result');
 const callouts = new Map();
@@ -13,35 +13,52 @@ const colors = { WHITE: '#fffbdc', RED: '#ff9fa4', GREEN: '#b8d78a', BLUE: '#a5b
 const precision = tick => seconds(tick) + '.' + String(Math.round(tick % 20 * 5)).padStart(2, '0');
 const prefersStill = matchMedia('(prefers-reduced-motion: reduce)');
 
-let scenes, renderer, animatedRenderer, previewRequest, scene, previewFrame, component, catalog, navigation, activation = 0;
+let renderer, animationRequest, previewRequest, scene, previewFrame, component, catalog, navigation, activation = 0;
 let controls = [], tick = 0, yawOffset = 0, playing = false, drawId = 0, previousTime = 0;
 let drag;
 
 function image(source) {
   const img = new Image();
-  img.src = source;
-  return img.decode().then(() => img);
+  return new Promise((resolve, reject) => {
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Ponder textures could not be loaded.'));
+    img.src = source + '?v=2';
+  });
 }
 
 async function json(path) {
-  const response = await fetch(path);
+  const response = await fetch(path + '?v=2');
   if (!response.ok) throw new Error('Ponder data could not be loaded.');
   return response.json();
 }
 
-async function start() {
-  const [data, texture, index] = await Promise.all([json('./scenes.json'), image('./textures.png'), json('./catalog.json')]);
-  if (data.format !== 1 || !data.scenes.length || !index.components.length) throw new Error('Unsupported storyboard pack.');
-  scenes = new Map(data.scenes.map(entry => [entry.id, entry]));
+export async function start() {
+  const index = await json('./catalog.json');
+  if (!index.components.length) throw new Error('The Ponder catalog is empty.');
   catalog = index;
-  animatedRenderer = new Renderer(byId('world'), data.meshes, texture);
-  status.hidden = true;
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(requestDraw).observe(viewport);
+  else window.addEventListener('resize', requestDraw);
+  viewport.addEventListener('keydown', keyboard);
   byId('library').hidden = false;
   byId('player').hidden = false;
-  navigation = installNavigation(index, selectScene);
-  new ResizeObserver(requestDraw).observe(viewport);
-  viewport.addEventListener('keydown', keyboard);
-  document.fonts.ready.then(requestDraw);
+  try {
+    navigation = installNavigation(index, selectScene);
+  } catch (error) {
+    byId('library').hidden = true;
+    byId('player').hidden = true;
+    throw error;
+  }
+  document.fonts?.ready.then(requestDraw);
+}
+
+function loadAnimations() {
+  animationRequest ??= Promise.all([json('./scenes.json'), image('./textures.png')])
+    .then(([pack, texture]) => {
+      if (pack.format !== 1) throw new Error('Unsupported storyboard pack.');
+      return { scenes: new Map(pack.scenes.map(entry => [entry.id, entry])),
+        renderer: new Renderer(byId('world'), pack.meshes, texture) };
+    }).catch(error => { animationRequest = undefined; throw error; });
+  return animationRequest;
 }
 
 function loadPreviews() {
@@ -55,6 +72,7 @@ async function selectScene(meta, item, startAt) {
   const request = ++activation;
   pause();
   scene = undefined;
+  renderer = undefined;
   previewFrame = undefined;
   component = item;
   yawOffset = 0;
@@ -62,13 +80,14 @@ async function selectScene(meta, item, startAt) {
   resetView.hidden = true;
   for (const box of callouts.values()) box.remove();
   callouts.clear();
-  pen.clearRect(0, 0, overlay.width, overlay.height);
-  byId('transport').hidden = !meta.animated;
-  byId('timeline-chapters').hidden = !meta.animated;
-  byId('preview-notes').hidden = meta.animated || !meta.notes.length;
-  byId('world').hidden = !meta.animated;
+  pen?.clearRect(0, 0, overlay.width, overlay.height);
+  inspector.disabled = true;
+  byId('transport').hidden = true;
+  byId('timeline-chapters').hidden = true;
+  byId('preview-notes').hidden = !meta.notes.length;
+  byId('world').hidden = true;
   byId('preview-world').hidden = true;
-  byId('scene-mode').textContent = meta.animated ? 'Interactive animation' : 'Loading schematic preview…';
+  byId('scene-mode').textContent = meta.animated ? 'Loading animation…' : 'Loading schematic preview…';
   document.title = meta.title + ' · Ponder';
   byId('notes').replaceChildren(...meta.notes.map(note => {
     const entry = document.createElement('li');
@@ -82,6 +101,7 @@ async function selectScene(meta, item, startAt) {
       const source = pack.scenes[meta.path];
       scene = source;
       renderer = pack.renderer;
+      inspector.disabled = false;
       byId('preview-world').hidden = false;
       tick = 0;
       byId('scene-mode').textContent = 'Schematic preview' + (meta.notes.length ? ' · original notes' : '') +
@@ -93,13 +113,27 @@ async function selectScene(meta, item, startAt) {
         sections: new Map(), yaw: 145, texts: [], effects: [],
       };
       requestDraw();
-    } catch {
-      if (request === activation) byId('scene-mode').textContent = 'The schematic preview failed to load.';
+    } catch (error) {
+      if (request === activation) sceneError(error);
     }
     return;
   }
-  scene = scenes.get(meta.id);
-  renderer = animatedRenderer;
+  try {
+    const pack = await loadAnimations();
+    if (request !== activation) return;
+    scene = pack.scenes.get(meta.id);
+    if (!scene || !pen) throw new Error('The animation is unavailable.');
+    renderer = pack.renderer;
+  } catch (error) {
+    if (request === activation) sceneError(error);
+    return;
+  }
+  inspector.disabled = false;
+  byId('transport').hidden = false;
+  byId('timeline-chapters').hidden = false;
+  byId('preview-notes').hidden = true;
+  byId('world').hidden = false;
+  byId('scene-mode').textContent = 'Interactive animation';
   document.title = scene.title + ' · Ponder';
   yawOffset = 0;
   resetView.hidden = true;
@@ -133,6 +167,15 @@ async function selectScene(meta, item, startAt) {
   });
   jump(startAt ?? (prefersStill.matches ? 15 : 0));
   if (startAt === undefined && !prefersStill.matches) play();
+}
+
+function sceneError(error) {
+  scene = undefined;
+  previewFrame = undefined;
+  renderer = undefined;
+  byId('scene-mode').textContent = error.message === 'Ponder needs WebGL.'
+    ? 'WebGL is unavailable on this device.' : 'Could not load this scene. Choose it again to retry.';
+  console.error('Ponder scene could not load', error);
 }
 
 function jump(value, share = false) {
@@ -295,7 +338,7 @@ byId('restart').addEventListener('click', () => { jump(0, true); play(); });
 seek.addEventListener('input', () => { pause(); jump(Number(seek.value), true); });
 resetView.addEventListener('click', () => { yawOffset = 0; resetView.hidden = true; requestDraw(); });
 viewport.addEventListener('pointerdown', event => {
-  if (event.target === resetView) return;
+  if (!renderer || event.target === resetView) return;
   if (viewport.classList.contains('inspecting')) {
     const item = inspectAt(event);
     if (!navigation.openComponent(item)) inspection.textContent = item
@@ -318,5 +361,3 @@ viewport.addEventListener('pointermove', event => {
   requestDraw();
 });
 viewport.addEventListener('lostpointercapture', () => { drag = undefined; });
-
-start().catch(error => { status.textContent = error.message; });
