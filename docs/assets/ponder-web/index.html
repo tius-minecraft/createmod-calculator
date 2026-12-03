@@ -9,19 +9,39 @@
 </head>
 <body>
   <main>
-    <header>
-      <label for="storyboard">Create storyboard</label>
-      <select id="storyboard" disabled></select>
-    </header>
     <p id="status" role="status">Loading storyboard…</p>
+    <section id="library" aria-labelledby="library-name" hidden>
+      <div class="library-header">
+        <h2 id="library-name">Blocks &amp; items</h2>
+        <label for="component-search">Find a block or item</label>
+        <input id="component-search" type="search" placeholder="Search" autocomplete="off">
+      </div>
+      <div id="categories" aria-label="Ponder categories"></div>
+      <div id="components" aria-label="Ponder blocks and items"></div>
+      <p id="no-components" hidden>No matching blocks or items.</p>
+    </section>
     <section id="player" aria-label="Ponder viewer" hidden>
+      <header class="scene-nav">
+        <button id="previous-scene" type="button" aria-label="Previous Ponder">‹</button>
+        <div>
+          <h2 id="scene-title"></h2>
+          <p id="scene-position"></p>
+        </div>
+        <button id="next-scene" type="button" aria-label="Next Ponder">›</button>
+      </header>
+      <p id="scene-mode" role="status"></p>
+      <div class="inspect-row">
+        <button id="inspect-blocks" type="button" aria-pressed="false">Inspect blocks</button>
+        <span id="inspect-result" role="status"></span>
+      </div>
       <div id="viewport" tabindex="0" aria-label="3D scene. Drag to rotate.">
         <canvas id="world" aria-hidden="true"></canvas>
+        <canvas id="preview-world" aria-hidden="true" hidden></canvas>
         <canvas id="effects" aria-hidden="true"></canvas>
         <div id="callouts"></div>
         <button id="reset-camera" type="button" class="view-button" hidden>Reset view</button>
       </div>
-      <div class="transport">
+      <div id="transport" class="transport">
         <div class="actions">
           <button type="button" id="toggle">Play</button>
           <button type="button" id="restart">Restart</button>
@@ -32,11 +52,23 @@
           <div id="markers" aria-label="Timeline markers"></div>
         </div>
       </div>
-      <section class="chapter-section" aria-labelledby="chapter-title">
+      <section id="timeline-chapters" class="chapter-section" aria-labelledby="chapter-title">
         <h2 id="chapter-title">Chapters</h2>
         <ol id="chapters"></ol>
       </section>
-      <footer><a href="https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/scenes/KineticsScenes.java" target="_blank" rel="noopener">Create 6.0.10 storyboards</a></footer>
+      <section id="preview-notes" class="chapter-section" aria-labelledby="notes-title" hidden>
+        <h2 id="notes-title">Original Ponder notes</h2>
+        <ol id="notes"></ol>
+      </section>
+      <section class="chapter-section" aria-labelledby="list-title">
+        <h2 id="list-title">Ponders for this block</h2>
+        <ol id="scene-list"></ol>
+      </section>
+      <section id="related-section" class="chapter-section" aria-labelledby="related-title" hidden>
+        <h2 id="related-title">Related blocks</h2>
+        <div id="related"></div>
+      </section>
+      <footer><a id="scene-source" target="_blank" rel="noopener">Create 6.0.10 storyboard source</a></footer>
     </section>
   </main>
 </body>

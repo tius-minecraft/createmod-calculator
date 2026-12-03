@@ -46,7 +46,10 @@ export function sample(scene, tick) {
       case 'section':
         sections.set(action.section, { origin: center(action.region, action.region.slice(3)), offset: zero, rotation: zero });
         for (const block of blocks) {
-          if (selects(action.region, block.pos)) Object.assign(block, { section: action.section, opacity: 1, offset: zero });
+          if (!selects(action.region, block.pos)) continue;
+          const opacity = action.direction ? 1 - (1 - clamp(age / 15)) ** 2 : 1;
+          const offset = action.direction ? scale(action.direction, (1 - opacity) / 2) : zero;
+          Object.assign(block, { section: action.section, opacity, offset });
         }
         break;
       case 'move':
@@ -58,7 +61,10 @@ export function sample(scene, tick) {
       }
       case 'block': {
         const block = blocks.find(block => same(block.pos, action.pos));
-        if (block) block.model = action.model;
+        if (block) {
+          block.model = action.model;
+          if (action.resetSpeed) block.speed = 0;
+        }
         break;
       }
       case 'speed':
@@ -71,7 +77,8 @@ export function sample(scene, tick) {
       case 'camera':
         yaw += action.degrees * (1 - .9 ** age);
         break;
-      case 'text': {
+      case 'text':
+      case 'control': {
         const fade = clamp(Math.min(age / 5, (action.duration + 10 - age) / 5)) ** 2;
         if (fade > 0) texts.push({ ...action, fade });
         break;

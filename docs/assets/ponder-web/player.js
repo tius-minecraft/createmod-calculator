@@ -1,17 +1,20 @@
+import { installNavigation } from './navigation.js';
 import { Renderer } from './renderer.js';
 import { add, chapters, clamp, sample, seconds } from './scene.js';
 
 const byId = id => document.getElementById(id);
-const storyboards = byId('storyboard'), viewport = byId('viewport'), toggle = byId('toggle');
+const viewport = byId('viewport'), toggle = byId('toggle');
 const seek = byId('seek'), time = byId('time'), status = byId('status'), resetView = byId('reset-camera');
 const overlay = byId('effects'), pen = overlay.getContext('2d');
+const inspector = byId('inspect-blocks'), inspection = byId('inspect-result');
 const callouts = new Map();
 const colors = { WHITE: '#fffbdc', RED: '#ff9fa4', GREEN: '#b8d78a', BLUE: '#a5b0d7',
   FAST: '#ffaaed', MEDIUM: '#8ec2ff', SLOW: '#a8ff9d' };
 const precision = tick => seconds(tick) + '.' + String(Math.round(tick % 20 * 5)).padStart(2, '0');
 const prefersStill = matchMedia('(prefers-reduced-motion: reduce)');
 
-let scenes, renderer, scene, controls = [], tick = 0, yawOffset = 0, playing = false, drawId = 0, previousTime = 0;
+let scenes, renderer, animatedRenderer, previewRequest, scene, previewFrame, component, catalog, navigation, activation = 0;
+let controls = [], tick = 0, yawOffset = 0, playing = false, drawId = 0, previousTime = 0;
 let drag;
 
 function image(source) {
@@ -20,33 +23,83 @@ function image(source) {
   return img.decode().then(() => img);
 }
 
+async function json(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error('Ponder data could not be loaded.');
+  return response.json();
+}
+
 async function start() {
-  const [data, texture] = await Promise.all([
-    fetch('./scenes.json').then(response => {
-      if (!response.ok) throw new Error('The storyboard pack could not be loaded.');
-      return response.json();
-    }),
-    image('./textures.png'),
-  ]);
-  if (data.format !== 1 || !data.scenes.length) throw new Error('Unsupported storyboard pack.');
-  scenes = data.scenes;
-  renderer = new Renderer(byId('world'), data.meshes, texture);
-  for (const entry of scenes) storyboards.add(new Option(entry.title, entry.id));
-  const saved = new URLSearchParams(location.search);
-  const sceneId = saved.get('scene');
-  storyboards.value = scenes.some(entry => entry.id === sceneId) ? sceneId : scenes[0].id;
-  storyboards.disabled = false;
+  const [data, texture, index] = await Promise.all([json('./scenes.json'), image('./textures.png'), json('./catalog.json')]);
+  if (data.format !== 1 || !data.scenes.length || !index.components.length) throw new Error('Unsupported storyboard pack.');
+  scenes = new Map(data.scenes.map(entry => [entry.id, entry]));
+  catalog = index;
+  animatedRenderer = new Renderer(byId('world'), data.meshes, texture);
   status.hidden = true;
+  byId('library').hidden = false;
   byId('player').hidden = false;
-  selectScene(saved.has('tick') ? Number(saved.get('tick')) || 0 : undefined);
+  navigation = installNavigation(index, selectScene);
   new ResizeObserver(requestDraw).observe(viewport);
   viewport.addEventListener('keydown', keyboard);
   document.fonts.ready.then(requestDraw);
 }
 
-function selectScene(startAt) {
+function loadPreviews() {
+  previewRequest ??= Promise.all([json('./previews.json'), image('./preview-textures.png')])
+    .then(([pack, texture]) => ({ ...pack, renderer: new Renderer(byId('preview-world'), pack.meshes, texture) }))
+    .catch(error => { previewRequest = undefined; throw error; });
+  return previewRequest;
+}
+
+async function selectScene(meta, item, startAt) {
+  const request = ++activation;
   pause();
-  scene = scenes.find(entry => entry.id === storyboards.value);
+  scene = undefined;
+  previewFrame = undefined;
+  component = item;
+  yawOffset = 0;
+  setInspecting(false);
+  resetView.hidden = true;
+  for (const box of callouts.values()) box.remove();
+  callouts.clear();
+  pen.clearRect(0, 0, overlay.width, overlay.height);
+  byId('transport').hidden = !meta.animated;
+  byId('timeline-chapters').hidden = !meta.animated;
+  byId('preview-notes').hidden = meta.animated || !meta.notes.length;
+  byId('world').hidden = !meta.animated;
+  byId('preview-world').hidden = true;
+  byId('scene-mode').textContent = meta.animated ? 'Interactive animation' : 'Loading schematic preview…';
+  document.title = meta.title + ' · Ponder';
+  byId('notes').replaceChildren(...meta.notes.map(note => {
+    const entry = document.createElement('li');
+    entry.textContent = note;
+    return entry;
+  }));
+  if (!meta.animated) {
+    try {
+      const pack = await loadPreviews();
+      if (request !== activation) return;
+      const source = pack.scenes[meta.path];
+      scene = source;
+      renderer = pack.renderer;
+      byId('preview-world').hidden = false;
+      tick = 0;
+      byId('scene-mode').textContent = 'Schematic preview' + (meta.notes.length ? ' · original notes' : '') +
+        (source.omitted ? ` · ${source.omitted} game-rendered elements omitted` : '');
+      previewFrame = {
+        blocks: source.blocks.map(([x, y, z, model]) => ({
+          pos: [x, y, z], model: pack.models[model - 1], opacity: 1, offset: [0, 0, 0], speed: 0,
+        })),
+        sections: new Map(), yaw: 145, texts: [], effects: [],
+      };
+      requestDraw();
+    } catch {
+      if (request === activation) byId('scene-mode').textContent = 'The schematic preview failed to load.';
+    }
+    return;
+  }
+  scene = scenes.get(meta.id);
+  renderer = animatedRenderer;
   document.title = scene.title + ' · Ponder';
   yawOffset = 0;
   resetView.hidden = true;
@@ -85,7 +138,7 @@ function selectScene(startAt) {
 function jump(value, share = false) {
   tick = clamp(value, 0, scene.duration);
   if (share) {
-    const parameters = new URLSearchParams({ scene: scene.id, tick: String(Math.floor(tick)) });
+    const parameters = new URLSearchParams({ component, scene: scene.id, tick: String(Math.floor(tick)) });
     history.replaceState(null, '', '?' + parameters);
   }
   requestDraw();
@@ -98,6 +151,7 @@ function pause() {
 }
 
 function play() {
+  setInspecting(false);
   if (tick >= scene.duration) tick = 0;
   playing = true;
   previousTime = 0;
@@ -111,6 +165,11 @@ function requestDraw() {
 
 function draw(now) {
   drawId = 0;
+  if (!scene) return;
+  if (previewFrame) {
+    renderer.draw(scene, previewFrame, 0, yawOffset);
+    return;
+  }
   if (playing && previousTime) tick = Math.min(tick + Math.min(now - previousTime, 100) / 50, scene.duration);
   if (playing && tick >= scene.duration) pause();
   previousTime = playing ? now : 0;
@@ -146,6 +205,16 @@ function annotate(frame) {
       box.className = 'callout';
       box.style.setProperty('--tint', colors[text.color] ?? colors.WHITE);
       box.textContent = text.text;
+      const sprite = catalog.itemSprites?.[text.item];
+      if (sprite != null) {
+        const icon = document.createElement('span');
+        const { image, columns, rows } = catalog.iconAtlas;
+        icon.className = 'control-item';
+        icon.style.backgroundImage = `url("${image}")`;
+        icon.style.backgroundSize = columns * 20 + 'px ' + rows * 20 + 'px';
+        icon.style.backgroundPosition = -sprite % columns * 20 + 'px ' + -Math.floor(sprite / columns) * 20 + 'px';
+        box.prepend(icon);
+      }
       byId('callouts').append(box);
       callouts.set(key, box);
     }
@@ -176,17 +245,18 @@ function annotate(frame) {
 function drawEffects(frame) {
   for (const { pos, effect, age } of frame.effects) {
     const center = add(pos, [.5, effect === 'success' ? .85 : .5, .5]);
+    const fragments = effect === 'success' || effect === 'debris';
     const block = frame.blocks.find(block => block.pos.every((value, i) => value === pos[i]));
     const direction = block?.speed < 0 ? -1 : 1;
     const axis = block?.model.axis;
     pen.globalAlpha = clamp((20 - age) / 8);
-    pen.fillStyle = effect === 'success' ? '#b9f08f' : effect === 'direction'
+    pen.fillStyle = effect === 'debris' ? '#9c7852' : effect === 'success' ? '#b9f08f' : effect === 'direction'
       ? (direction > 0 ? '#eb5e0b' : '#1687a7') : Math.abs(block?.speed ?? 0) >= 30 ? '#0084ff' : '#22ff22';
-    for (let i = 0; i < (effect === 'success' ? 8 : 20); i++) {
+    for (let i = 0; i < (fragments ? 8 : 20); i++) {
       const angle = i * 2.4 + age * .12 * direction;
-      const radius = effect === 'success' ? .2 + (i % 5) * .09 : .25 + age * .023;
+      const radius = fragments ? .2 + (i % 5) * .09 : .25 + age * .023;
       const c = Math.cos(angle) * radius, s = Math.sin(angle) * radius;
-      const point = effect === 'success' ? [c, age * .032 + (i % 3) * .12, s]
+      const point = fragments ? [c, age * .032 + (i % 3) * .12, s]
         : axis === 'x' ? [0, c, s] : axis === 'y' ? [c, 0, s] : [c, s, 0];
       const [x, y] = renderer.project(add(center, point));
       pen.fillRect(x, y, 2, 2);
@@ -196,7 +266,7 @@ function drawEffects(frame) {
 }
 
 function keyboard(event) {
-  if (![' ', 'ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
+  if (!scene || previewFrame || ![' ', 'ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
   event.preventDefault();
   if (event.key === ' ') playing ? pause() : play();
   else {
@@ -205,21 +275,43 @@ function keyboard(event) {
   }
 }
 
-storyboards.addEventListener('change', () => {
-  selectScene();
-  const parameters = new URLSearchParams({ scene: scene.id });
-  history.replaceState(null, '', '?' + parameters);
-});
+function setInspecting(active) {
+  if (active) pause();
+  inspector.setAttribute('aria-pressed', String(active));
+  viewport.classList.toggle('inspecting', active);
+  inspection.textContent = active ? 'Select a block in the scene.' : '';
+}
+
+function inspectAt(event) {
+  const bounds = viewport.getBoundingClientRect();
+  const item = scene && renderer.pick(event.clientX - bounds.left - viewport.clientLeft,
+    event.clientY - bounds.top - viewport.clientTop);
+  return item?.startsWith('create:') ? item.slice(7) : item;
+}
+
+inspector.addEventListener('click', () => setInspecting(inspector.getAttribute('aria-pressed') !== 'true'));
 toggle.addEventListener('click', () => playing ? pause() : play());
 byId('restart').addEventListener('click', () => { jump(0, true); play(); });
 seek.addEventListener('input', () => { pause(); jump(Number(seek.value), true); });
 resetView.addEventListener('click', () => { yawOffset = 0; resetView.hidden = true; requestDraw(); });
 viewport.addEventListener('pointerdown', event => {
   if (event.target === resetView) return;
+  if (viewport.classList.contains('inspecting')) {
+    const item = inspectAt(event);
+    if (!navigation.openComponent(item)) inspection.textContent = item
+      ? 'No Create storyboard for ' + item.split(':').at(-1).replaceAll('_', ' ') + '.'
+      : 'Select a block in the scene.';
+    return;
+  }
   drag = { start: event.clientX, yaw: yawOffset };
   viewport.setPointerCapture(event.pointerId);
 });
 viewport.addEventListener('pointermove', event => {
+  if (viewport.classList.contains('inspecting')) {
+    const item = navigation.getComponent(inspectAt(event));
+    inspection.textContent = item ? 'Open Ponder for ' + item.name : 'Select a block in the scene.';
+    return;
+  }
   if (!drag) return;
   yawOffset = drag.yaw + (event.clientX - drag.start) * .55;
   resetView.hidden = Math.abs(yawOffset) < .1;

@@ -9,6 +9,22 @@ export function apply(matrix, [x, y, z]) {
 function multiply(a, b) {
   return [0, 3, 6].flatMap(i => apply(a, b.slice(i, i + 3)));
 }
+const transpose = matrix => [0, 1, 2].flatMap(i => [matrix[i], matrix[i + 3], matrix[i + 6]]);
+
+function intersectBox(origin, direction) {
+  let near = 0, far = Infinity;
+  for (let axis = 0; axis < 3; axis++) {
+    if (Math.abs(direction[axis]) < 1e-6) {
+      if (Math.abs(origin[axis]) > .5) return Infinity;
+      continue;
+    }
+    const a = (-.5 - origin[axis]) / direction[axis], b = (.5 - origin[axis]) / direction[axis];
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+    if (near > far) return Infinity;
+  }
+  return near;
+}
 function rotate(axis, degrees) {
   if (!degrees) return identity;
   const r = degrees * Math.PI / 180;
@@ -124,13 +140,14 @@ export class Renderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const [x, z, size] = scene.base;
-    this.center = [x + size / 2, 1.15, z + size / 2];
+    this.center = scene.focus ?? [x + size / 2, 1.15, z + size / 2];
     this.camera = multiply(rotate('x', -35), multiply(rotate('y', frame.yaw + yawOffset), [1, 0, 0, 0, -1, 0, 0, 0, 1]));
     this.size = [width, height];
     this.scale = Math.min(width * .67 / (size + 1.55), height * .78 / (size * .72 + 1.25));
     gl.uniformMatrix3fv(uniform.camera, false, this.camera);
     gl.uniform3fv(uniform.center, this.center);
     gl.uniform2f(uniform.zoom, 2 * this.scale / Math.max(1, width), 2 * this.scale / Math.max(1, height));
+    this.hitboxes = [];
 
     for (const block of frame.blocks) {
       if (block.opacity <= 0) continue;
@@ -140,9 +157,10 @@ export class Renderer {
       if (section) {
         const [rx, ry, rz] = section.rotation;
         matrix = multiply(rotate('x', rx), multiply(rotate('y', ry), rotate('z', rz)));
-        offset = add(add(section.origin, section.offset), apply(matrix, add(base, negate(section.origin))));
+        offset = add(add(section.origin, section.offset), apply(matrix, add(add(base, block.offset), negate(section.origin))));
       }
       gl.uniform1f(uniform.opacity, block.opacity);
+      if (block.opacity > .5) this.hitboxes.push({ item: block.model.item, matrix, offset });
       for (const mesh of block.model.body) this.drawMesh(mesh, matrix, offset);
 
       const { axis, cog } = block.model;
@@ -150,6 +168,11 @@ export class Renderer {
       const phase = parity % 2 === 0 ? 22.5 : cog ? 11.25 : 0;
       const spin = multiply(matrix, rotate(axis, (tick * block.speed * .3 + phase) % 360));
       for (const mesh of block.model.spin) this.drawMesh(mesh, spin, offset);
+      if (block.model.shaft !== undefined) {
+        const shaftPhase = parity % 2 === 0 ? 22.5 : 0;
+        const shaft = multiply(matrix, rotate(axis, (tick * block.speed * .3 + shaftPhase) % 360));
+        this.drawMesh(block.model.shaft, shaft, offset);
+      }
 
       for (const [mesh, facing] of block.model.dial) {
         const side = rotate('y', -facing);
@@ -163,5 +186,24 @@ export class Renderer {
   project(point) {
     const [x, y] = apply(this.camera, add(point, negate(this.center)));
     return [this.size[0] / 2 + this.scale * x, this.size[1] / 2 + this.scale * y];
+  }
+
+  pick(x, y) {
+    if (!this.hitboxes) return undefined;
+    const [width, height] = this.size;
+    const inverseCamera = transpose(this.camera);
+    const point = [(x - width / 2) / this.scale, (y - height / 2) / this.scale, 80];
+    const origin = add(this.center, apply(inverseCamera, point));
+    const ray = apply(inverseCamera, [0, 0, -1]);
+    let nearest = Infinity, item;
+    for (const box of this.hitboxes) {
+      const inverse = transpose(box.matrix);
+      const distance = intersectBox(apply(inverse, add(origin, negate(box.offset))), apply(inverse, ray));
+      if (distance < nearest) {
+        nearest = distance;
+        item = box.item;
+      }
+    }
+    return item;
   }
 }
