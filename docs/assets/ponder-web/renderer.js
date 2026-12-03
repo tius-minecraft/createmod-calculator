@@ -1,4 +1,4 @@
-import { add, scale } from './scene.js?v=2';
+import { add, clamp, scale } from './scene.js?v=3';
 
 const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const negate = a => scale(a, -1);
@@ -43,7 +43,7 @@ uniform mat3 model;
 uniform vec3 offset;
 uniform vec3 center;
 uniform vec2 zoom;
-uniform vec2 textureSize;
+uniform mediump vec2 textureSize;
 varying vec2 tileUv;
 varying float light;
 varying float facing;
@@ -62,11 +62,19 @@ const frag = `
 precision mediump float;
 uniform sampler2D atlas;
 uniform float opacity;
+uniform vec2 textureSize;
+uniform float tileSize;
+uniform float scroll;
 varying vec2 tileUv;
 varying float light;
 varying float facing;
 void main() {
-  vec4 color = texture2D(atlas, tileUv);
+  vec2 pixel = tileUv * textureSize;
+  if (scroll != 0. && tileSize > 3.) {
+    float v = mod(pixel.y, tileSize);
+    pixel.y += mod(v - 1.5 + scroll * (tileSize - 3.), tileSize - 3.) + 1.5 - v;
+  }
+  vec4 color = texture2D(atlas, pixel / textureSize);
   if (facing < 0. || color.a < .5) discard;
   float noise = fract(dot(mod(gl_FragCoord.xy, 4.), vec2(.625, .4375)));
   if (opacity <= noise) discard;
@@ -83,7 +91,7 @@ function compile(gl, program, type, source) {
 }
 
 export class Renderer {
-  constructor(canvas, meshes, texture) {
+  constructor(canvas, meshes, texture, tileSize = 0) {
     const gl = canvas.getContext('webgl', { alpha: true, antialias: true });
     if (!gl) throw new Error('Ponder needs WebGL.');
     this.canvas = canvas;
@@ -95,7 +103,7 @@ export class Renderer {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
-    this.uniform = Object.fromEntries(['camera', 'model', 'offset', 'center', 'zoom', 'textureSize', 'opacity']
+    this.uniform = Object.fromEntries(['camera', 'model', 'offset', 'center', 'zoom', 'textureSize', 'opacity', 'tileSize', 'scroll']
       .map(name => [name, gl.getUniformLocation(program, name)]));
 
     let start = 0;
@@ -118,15 +126,18 @@ export class Renderer {
     for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
     for (const edge of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, edge, gl.CLAMP_TO_EDGE);
     gl.uniform2f(this.uniform.textureSize, texture.width, texture.height);
+    gl.uniform1f(this.uniform.tileSize, tileSize);
     gl.enable(gl.DEPTH_TEST);
     gl.clearColor(0, 0, 0, 0);
   }
 
-  drawMesh(index, matrix, offset) {
+  drawMesh(index, matrix, offset, scroll = 0) {
     const { gl, uniform } = this;
     const mesh = this.meshes[index];
+    if (!mesh) return;
     gl.uniformMatrix3fv(uniform.model, false, matrix);
     gl.uniform3fv(uniform.offset, offset);
+    gl.uniform1f(uniform.scroll, scroll);
     gl.drawArrays(gl.TRIANGLES, mesh.start, mesh.count);
   }
 
@@ -140,10 +151,10 @@ export class Renderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const [x, z, size] = scene.base;
-    this.center = scene.focus ?? [x + size / 2, 1.15, z + size / 2];
+    this.center = scene.focus ?? [x + size / 2, 1.15 - (scene.config?.offsetY ?? 0), z + size / 2];
     this.camera = multiply(rotate('x', -35), multiply(rotate('y', frame.yaw + yawOffset), [1, 0, 0, 0, -1, 0, 0, 0, 1]));
     this.size = [width, height];
-    this.scale = Math.min(width * .67 / (size + 1.55), height * .78 / (size * .72 + 1.25));
+    this.scale = Math.min(width * .67 / (size + 1.55), height * .78 / (size * .72 + 1.25)) * (scene.config?.zoom ?? 1);
     gl.uniformMatrix3fv(uniform.camera, false, this.camera);
     gl.uniform3fv(uniform.center, this.center);
     gl.uniform2f(uniform.zoom, 2 * this.scale / Math.max(1, width), 2 * this.scale / Math.max(1, height));
@@ -158,6 +169,7 @@ export class Renderer {
         const [rx, ry, rz] = section.rotation;
         matrix = multiply(rotate('x', rx), multiply(rotate('y', ry), rotate('z', rz)));
         offset = add(add(section.origin, section.offset), apply(matrix, add(add(base, block.offset), negate(section.origin))));
+        if (section.stabilize) matrix = identity;
       }
       gl.uniform1f(uniform.opacity, block.opacity);
       if (block.opacity > .5) this.hitboxes.push({ item: block.model.item, matrix, offset });
@@ -180,6 +192,91 @@ export class Renderer {
         const needle = multiply(matrix, multiply(side, rotate('x', -90 * block.dial)));
         this.drawMesh(mesh, needle, add(offset, apply(matrix, pivot)));
       }
+      if (block.model.actor) this.drawActor(block, matrix, offset, tick);
+      if (block.fluid?.mesh != null && block.fluid.height > 0) {
+        const { mesh, width, height } = block.fluid;
+        const shape = [width - .18, 0, 0, 0, height, 0, 0, 0, width - .18];
+        const center = [(width - 1) / 2, (height - 1) / 2 + .07, (width - 1) / 2];
+        this.drawMesh(mesh, multiply(matrix, shape), add(offset, apply(matrix, center)));
+      }
+    }
+    for (const sprite of frame.sprites ?? []) {
+      if (sprite.meshes) this.drawEntity(sprite);
+    }
+  }
+
+  drawEntity(sprite) {
+    const { meshes, point, age, yaw, group } = sprite;
+    const turn = rotate('y', yaw);
+    const opacity = sprite.fade ? clamp(age / sprite.fade) : 1;
+    this.gl.uniform1f(this.uniform.opacity, opacity);
+    if (group === 'parrot') {
+      this.drawMesh(meshes[0], turn, point);
+      for (const side of [-1, 1]) {
+        const flap = sprite.flap || age < sprite.fade ? Math.sin(age * .6) * 50 : 6;
+        const wing = multiply(turn, rotate('z', flap * side));
+        const pivot = apply(turn, [side * 1.5 / 16, 7.06 / 16, -2.76 / 16]);
+        this.drawMesh(meshes[1], wing, add(point, pivot));
+      }
+    } else if (group === 'blaze') {
+      this.drawMesh(meshes[0], turn, add(point, [0, 1.6, 0]));
+      for (let ring = 0; ring < 3; ring++) {
+        for (let rod = 0; rod < 4; rod++) {
+          const angle = rod * Math.PI / 2 + age * .10 * (ring % 2 ? -1 : 1) + ring * .5;
+          const radius = (9 - ring * 2) / 16;
+          this.drawMesh(meshes[1], turn, add(point, [Math.cos(angle) * radius,
+            1.42 - ring * .32 + Math.cos(age * .15 + rod) * .05, Math.sin(angle) * radius]));
+        }
+      }
+    } else {
+      this.drawMesh(meshes[0], turn, point);
+    }
+  }
+
+  drawActor(block, matrix, position, tick) {
+    const { type, meshes, axis, direction } = block.model.actor;
+    const { data, parts } = block;
+    const render = (mesh, delta = [0, 0, 0], transform = identity) =>
+      this.drawMesh(mesh, multiply(matrix, transform), add(position, apply(matrix, delta)));
+    if (type === 'belt') {
+      meshes.forEach((mesh, i) => this.drawMesh(mesh, matrix, position,
+        ((tick * block.speed / 504 + i * .5) % 1) * .5));
+    } else if (type === 'packager') {
+      const remaining = Math.max(0, (data.animationTicks ?? 0) - (tick - (data.animationStartedAt ?? 0)));
+      const inward = data.animationInward;
+      const open = remaining > (inward ? 1 : 5) && remaining < 20 - (inward ? 5 : 1);
+      const progress = Math.max(-1, Math.min(1, (remaining - (inward ? 0 : 5)) / 7.5 - 1));
+      const slide = scale(direction, -((1 - progress ** 2) ** 2));
+      render(meshes[open ? 1 : 0], scale(direction, -.49999));
+      render(meshes[2], slide);
+      const box = inward ? remaining > 10 && data.previouslyUnwrapped : remaining < 10 && data.heldBox;
+      if (box !== false && box != null) render(box, add(slide, [0, .125, 0]));
+    } else if (type === 'rotateBearing') {
+      render(meshes[0], undefined, rotate(axis, parts.rotateBearing ?? 0));
+    } else if (type === 'moveDeployer') {
+      const delta = scale(direction, parts.moveDeployer ?? 0);
+      for (const mesh of meshes) render(mesh, delta);
+    } else if (type === 'movePulley') {
+      const distance = Math.max(0, (parts.movePulley ?? 0) + (data.Offset ?? 0));
+      for (let i = 0; i < Math.min(distance, 50); i++) render(meshes[0], [0, -i, 0]);
+      render(meshes[1], [0, -distance, 0]);
+    } else if (type === 'spout') {
+      const age = tick - (data.updatedAt ?? -1000);
+      const progress = data.ProcessingTicks > 0 ? clamp(Math.min(age, data.ProcessingTicks - age) / 6) : 0;
+      meshes.forEach((mesh, i) => render(mesh, [0, -progress * i / 7, 0]));
+    } else if (type === 'press' || type === 'mixer') {
+      const age = tick - (data.updatedAt ?? -1000) + (data.RunningTicks ?? 0);
+      const down = data.Running ? clamp((20 - Math.abs(20 - age)) / 10) : 0;
+      for (const [i, mesh] of meshes.entries()) {
+        const spin = type === 'mixer' && i === 1 ? rotate('y', tick * block.speed * .3) : identity;
+        render(mesh, [0, -down * .75, 0], spin);
+      }
+    } else if (type === 'steam') {
+      const angle = tick * block.speed * .3 * Math.PI / 180;
+      const travel = scale(direction, Math.sin(angle) * .2);
+      meshes.forEach((mesh, i) => render(mesh, i < 2 ? travel : undefined));
+    } else {
+      for (const mesh of meshes) render(mesh);
     }
   }
 

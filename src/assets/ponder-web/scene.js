@@ -2,7 +2,7 @@ export const clamp = (value, min = 0, max = 1) => Math.min(max, Math.max(min, va
 export const add = (a, b) => a.map((v, i) => v + b[i]);
 export const scale = (point, factor) => point.map(v => v * factor);
 const zero = [0, 0, 0];
-const center = (a, b) => a.map((v, i) => (v + b[i] + 1) / 2);
+const center = (a, b) => a.slice(0, 3).map((v, i) => (v + b[i] + 1) / 2);
 const selects = (region, point) => point.every((v, i) => v >= Math.min(region[i], region[i + 3])
   && v <= Math.max(region[i], region[i + 3]));
 const same = (a, b) => a.every((v, i) => v === b[i]);

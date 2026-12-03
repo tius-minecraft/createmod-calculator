@@ -1,6 +1,7 @@
-import { installNavigation } from './navigation.js?v=2';
-import { Renderer } from './renderer.js?v=2';
-import { add, chapters, clamp, sample, seconds } from './scene.js?v=2';
+import { installNavigation } from './navigation.js?v=3';
+import { Renderer } from './renderer.js?v=3';
+import { add, chapters, clamp, sample, seconds } from './scene.js?v=3';
+import { sampleMotion } from './motion.js?v=3';
 
 const byId = id => document.getElementById(id);
 const viewport = byId('viewport'), toggle = byId('toggle');
@@ -9,11 +10,12 @@ const overlay = byId('effects'), pen = overlay.getContext('2d');
 const inspector = byId('inspect-blocks'), inspection = byId('inspect-result');
 const callouts = new Map();
 const colors = { WHITE: '#fffbdc', RED: '#ff9fa4', GREEN: '#b8d78a', BLUE: '#a5b0d7',
-  FAST: '#ffaaed', MEDIUM: '#8ec2ff', SLOW: '#a8ff9d' };
+  FAST: '#ffaaed', MEDIUM: '#8ec2ff', SLOW: '#a8ff9d', INPUT: '#83c8f2', OUTPUT: '#f5ba6a', BLACK: '#140e18' };
 const precision = tick => seconds(tick) + '.' + String(Math.round(tick % 20 * 5)).padStart(2, '0');
 const prefersStill = matchMedia('(prefers-reduced-motion: reduce)');
 
-let renderer, animationRequest, previewRequest, scene, previewFrame, component, catalog, navigation, activation = 0;
+let renderer, animationRequest, previewRequest, motionRequest, motionModels, itemAtlas;
+let scene, previewFrame, component, catalog, navigation, activation = 0;
 let controls = [], tick = 0, yawOffset = 0, playing = false, drawId = 0, previousTime = 0;
 let drag;
 
@@ -22,12 +24,12 @@ function image(source) {
   return new Promise((resolve, reject) => {
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Ponder textures could not be loaded.'));
-    img.src = source + '?v=2';
+    img.src = source + '?v=3';
   });
 }
 
 async function json(path) {
-  const response = await fetch(path + '?v=2');
+  const response = await fetch(path + '?v=3');
   if (!response.ok) throw new Error('Ponder data could not be loaded.');
   return response.json();
 }
@@ -36,6 +38,7 @@ export async function start() {
   const index = await json('./catalog.json');
   if (!index.components.length) throw new Error('The Ponder catalog is empty.');
   catalog = index;
+  image(index.iconAtlas.image).then(texture => { itemAtlas = texture; requestDraw(); }).catch(() => {});
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(requestDraw).observe(viewport);
   else window.addEventListener('resize', requestDraw);
   viewport.addEventListener('keydown', keyboard);
@@ -68,11 +71,21 @@ function loadPreviews() {
   return previewRequest;
 }
 
+function loadMotion(file) {
+  motionRequest ??= Promise.all([json('./motion/models.json'), image('./motion/textures.png')])
+    .then(([pack, texture]) => {
+      if (pack.format !== 1) throw new Error('Unsupported motion model pack.');
+      return { models: pack.models, renderer: new Renderer(byId('motion-world'), pack.meshes, texture, pack.tileSize) };
+    }).catch(error => { motionRequest = undefined; throw error; });
+  return Promise.all([motionRequest, json('./motion/' + file)]);
+}
+
 async function selectScene(meta, item, startAt) {
   const request = ++activation;
   pause();
   scene = undefined;
   renderer = undefined;
+  motionModels = undefined;
   previewFrame = undefined;
   component = item;
   yawOffset = 0;
@@ -86,6 +99,7 @@ async function selectScene(meta, item, startAt) {
   byId('timeline-chapters').hidden = true;
   byId('preview-notes').hidden = !meta.notes.length;
   byId('world').hidden = true;
+  byId('motion-world').hidden = true;
   byId('preview-world').hidden = true;
   byId('scene-mode').textContent = meta.animated ? 'Loading animation…' : 'Loading schematic preview…';
   document.title = meta.title + ' · Ponder';
@@ -119,11 +133,19 @@ async function selectScene(meta, item, startAt) {
     return;
   }
   try {
-    const pack = await loadAnimations();
-    if (request !== activation) return;
-    scene = pack.scenes.get(meta.id);
+    if (meta.motion) {
+      const [pack, timeline] = await loadMotion(meta.motion.file);
+      if (request !== activation) return;
+      scene = timeline;
+      motionModels = pack.models;
+      renderer = pack.renderer;
+    } else {
+      const pack = await loadAnimations();
+      if (request !== activation) return;
+      scene = pack.scenes.get(meta.id);
+      renderer = pack.renderer;
+    }
     if (!scene || !pen) throw new Error('The animation is unavailable.');
-    renderer = pack.renderer;
   } catch (error) {
     if (request === activation) sceneError(error);
     return;
@@ -132,8 +154,9 @@ async function selectScene(meta, item, startAt) {
   byId('transport').hidden = false;
   byId('timeline-chapters').hidden = false;
   byId('preview-notes').hidden = true;
-  byId('world').hidden = false;
-  byId('scene-mode').textContent = 'Interactive animation';
+  byId(meta.motion ? 'motion-world' : 'world').hidden = false;
+  byId('scene-mode').textContent = meta.motion?.limitations.length
+    ? 'Interactive animation · some in-game effects or models differ' : 'Interactive animation';
   document.title = scene.title + ' · Ponder';
   yawOffset = 0;
   resetView.hidden = true;
@@ -216,7 +239,7 @@ function draw(now) {
   if (playing && previousTime) tick = Math.min(tick + Math.min(now - previousTime, 100) / 50, scene.duration);
   if (playing && tick >= scene.duration) pause();
   previousTime = playing ? now : 0;
-  const frame = sample(scene, tick);
+  const frame = motionModels ? sampleMotion(scene, tick, motionModels) : sample(scene, tick);
   renderer.draw(scene, frame, tick, yawOffset);
   annotate(frame);
   seek.value = Math.floor(tick);
@@ -236,7 +259,9 @@ function annotate(frame) {
   if (overlay.width !== w || overlay.height !== h) [overlay.width, overlay.height] = [w, h];
   pen.setTransform(dpr, 0, 0, dpr, 0, 0);
   pen.clearRect(0, 0, width, height);
+  drawOutlines(frame.outlines ?? []);
   drawEffects(frame);
+  drawSprites(frame.sprites ?? []);
 
   const active = new Set();
   for (const text of frame.texts) {
@@ -253,7 +278,7 @@ function annotate(frame) {
         const icon = document.createElement('span');
         const { image, columns, rows } = catalog.iconAtlas;
         icon.className = 'control-item';
-        icon.style.backgroundImage = `url("${image}")`;
+        icon.style.backgroundImage = `url("${image}?v=3")`;
         icon.style.backgroundSize = columns * 20 + 'px ' + rows * 20 + 'px';
         icon.style.backgroundPosition = -sprite % columns * 20 + 'px ' + -Math.floor(sprite / columns) * 20 + 'px';
         box.prepend(icon);
@@ -285,6 +310,48 @@ function annotate(frame) {
   pen.globalAlpha = 1;
 }
 
+function drawOutlines(outlines) {
+  for (const outline of outlines) {
+    const lines = outline.lines ?? [];
+    if (outline.box) {
+      const [low, high] = outline.box;
+      for (let i = 0; i < 8; i++) {
+        for (let axis = 0; axis < 3; axis++) {
+          if (i & (1 << axis)) continue;
+          const corner = bits => low.map((value, a) => bits & (1 << a) ? high[a] : value);
+          lines.push([corner(i), corner(i | 1 << axis)]);
+        }
+      }
+    }
+    pen.lineWidth = 1.5;
+    pen.strokeStyle = colors[outline.color] ?? colors.WHITE;
+    pen.globalAlpha = clamp((outline.duration - outline.age) / 4);
+    pen.beginPath();
+    for (const [a, b] of lines) {
+      pen.moveTo(...renderer.project(a));
+      pen.lineTo(...renderer.project(b));
+    }
+    pen.stroke();
+  }
+  pen.globalAlpha = 1;
+}
+
+function drawSprites(sprites) {
+  if (!itemAtlas) return;
+  const { columns, rows } = catalog.iconAtlas;
+  const w = itemAtlas.width / columns, h = itemAtlas.height / rows;
+  const size = clamp(renderer.scale * .35, 8, 22);
+  pen.imageSmoothingEnabled = false;
+  for (const { item, point, meshes } of sprites) {
+    if (meshes) continue;
+    const cell = catalog.itemSprites[item];
+    if (cell == null) continue;
+    const [x, y] = renderer.project(point);
+    pen.drawImage(itemAtlas, cell % columns * w, Math.floor(cell / columns) * h, w, h,
+      x - size / 2, y - size / 2, size, size);
+  }
+}
+
 function drawEffects(frame) {
   for (const { pos, effect, age } of frame.effects) {
     const center = add(pos, [.5, effect === 'success' ? .85 : .5, .5]);
@@ -293,8 +360,9 @@ function drawEffects(frame) {
     const direction = block?.speed < 0 ? -1 : 1;
     const axis = block?.model.axis;
     pen.globalAlpha = clamp((20 - age) / 8);
-    pen.fillStyle = effect === 'debris' ? '#9c7852' : effect === 'success' ? '#b9f08f' : effect === 'direction'
-      ? (direction > 0 ? '#eb5e0b' : '#1687a7') : Math.abs(block?.speed ?? 0) >= 30 ? '#0084ff' : '#22ff22';
+    const palette = { debris: '#9c7852', success: '#b9f08f', direction: direction > 0 ? '#eb5e0b' : '#1687a7',
+      redstone: '#e42d17', fluid: '#65b8fb', glue: '#8eee83', transfer: '#eecb93', particle: '#d4d4d4' };
+    pen.fillStyle = palette[effect] ?? (Math.abs(block?.speed ?? 0) >= 30 ? '#0084ff' : '#22ff22');
     for (let i = 0; i < (fragments ? 8 : 20); i++) {
       const angle = i * 2.4 + age * .12 * direction;
       const radius = fragments ? .2 + (i % 5) * .09 : .25 + age * .023;

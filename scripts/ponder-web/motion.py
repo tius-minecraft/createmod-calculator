@@ -1,0 +1,355 @@
+"""Export browser timelines and their shared model pack from Create's original Java source."""
+from functools import lru_cache
+import json
+from pathlib import Path
+import re
+
+from catalog import preview_models
+from nbt import load
+from sourcepacks import schematic
+from storyboard import DIRECTIONS, Helper, Java, Runtime, Source, State
+
+
+ROTATIONS = {'up': (0, 0), 'down': (180, 0), 'north': (90, 0), 'east': (90, 90),
+             'south': (90, 180), 'west': (90, 270)}
+HORIZONTAL_ANGLES = {'north': 180, 'south': 0, 'east': 90, 'west': 270}
+MOVING_MODELS = {
+    'mechanical_pump': ('mechanical_pump/cog',), 'encased_fan': ('encased_fan/propeller',),
+    'mechanical_drill': ('mechanical_drill/head',), 'mechanical_harvester': ('mechanical_harvester/blade',),
+    'hand_crank': ('hand_crank/handle',), 'millstone': ('millstone/inner',),
+    'gantry_carriage': ('gantry_carriage/wheels',), 'mechanical_roller': ('mechanical_roller/wheel',),
+}
+ACTORS = {
+    'mechanical_press': ('press', ('mechanical_press/head',)),
+    'mechanical_mixer': ('mixer', ('mechanical_mixer/pole', 'mechanical_mixer/head')),
+    'deployer': ('moveDeployer', ('deployer/pole', 'deployer/hand_pointing')),
+    'mechanical_bearing': ('rotateBearing', ('bearing/top',)),
+    'windmill_bearing': ('rotateBearing', ('bearing/top_wooden',)),
+    'clockwork_bearing': ('rotateBearing', ('bearing/top',)),
+    'rope_pulley': ('movePulley', ('rope_pulley/rope', 'rope_pulley/pulley_magnet')),
+    'hose_pulley': ('movePulley', ('hose_pulley/rope', 'hose_pulley/pulley_magnet')),
+    'elevator_pulley': ('movePulley', ('elevator_pulley/rope', 'elevator_pulley/pulley_magnet')),
+    'steam_engine': ('steam', ('steam_engine/piston', 'steam_engine/linkage', 'steam_engine/shaft_connector')),
+    'spout': ('spout', ('spout/top', 'spout/middle', 'spout/bottom')),
+    'mechanical_saw': ('saw', ('mechanical_saw/blade_horizontal_inactive',)),
+    'analog_lever': ('lever', ('analog_lever/handle', 'analog_lever/indicator')),
+}
+
+
+class Models:
+    def __init__(self, assets, ignored):
+        self.assets = assets
+        self.ignored = ignored
+        self.values = []
+
+    def resolve(self, state):
+        return self.index(state.name, tuple(sorted(state.props.items())))
+
+    @lru_cache(maxsize=None)
+    def properties(self, name):
+        values = {}
+        definition = self.assets.blockstate(name)
+        for variant in definition.get('variants', {}):
+            for condition in variant.split(','):
+                if '=' not in condition:
+                    continue
+                key, options = condition.split('=', 1)
+                values.setdefault(key, set()).update(options.split('|'))
+        for part in definition.get('multipart', []):
+            for key, options in part.get('when', {}).items():
+                if isinstance(options, (str, bool)):
+                    values.setdefault(key, set()).update(str(options).lower().split('|'))
+        direction_order = ('down', 'up', 'north', 'south', 'west', 'east')
+        ordered = {}
+        for key, options in values.items():
+            if options <= set(direction_order):
+                ordered[key] = tuple(d for d in direction_order if d in options)
+            elif all(option.isdecimal() for option in options):
+                ordered[key] = tuple(sorted(options, key=int))
+            else:
+                ordered[key] = tuple(sorted(options))
+        return ordered
+
+    @lru_cache(maxsize=None)
+    def index(self, name, fields):
+        if name in self.ignored:
+            return None
+        properties = dict(fields)
+        block = name.removeprefix('create:')
+        facing = properties.get('facing', 'up')
+        rotation = ROTATIONS.get(facing, (0, 0))
+        if name in ('minecraft:chest', 'minecraft:trapped_chest'):
+            return self.store({'item': name, 'body': [self.chest(properties.get('type', 'single'), facing, name)],
+                               'spin': [], 'dial': [], 'axis': ''})
+        if name == 'create:belt':
+            return self.store(self.belt(properties))
+        if name in ('minecraft:water', 'minecraft:lava') or block in ('honey', 'chocolate'):
+            fluid = self.liquid(name, fields)
+            if fluid is not None:
+                return self.store({'item': name, 'body': [fluid], 'spin': [], 'dial': [], 'axis': ''})
+        try:
+            model = self.assets.parts(name, properties)
+        except (ValueError, KeyError):
+            model = {'body': [], 'spin': [], 'dial': [], 'axis': ''}
+            for variant in preview_models(self.assets, name, properties):
+                try:
+                    model['body'].append(self.assets.model(variant['model'], variant.get('x', 0), variant.get('y', 0)))
+                except (ValueError, KeyError):
+                    continue
+        model['item'] = name
+        if not name.startswith('create:'):
+            return self.store(model) if model['body'] else None
+        axis = properties.get('axis', 'y' if facing in ('up', 'down') else 'x' if facing in ('east', 'west') else 'z')
+        if block in MOVING_MODELS:
+            model['spin'].extend(self.part(path, rotation) for path in MOVING_MODELS[block])
+            model['axis'] = axis
+        if block in ('water_wheel', 'large_water_wheel', 'crushing_wheel') and properties.get('extension') != 'true':
+            model['spin'].extend(model['body'])
+            model['body'] = []
+            model['axis'] = axis
+        if block in ACTORS:
+            kind, parts = ACTORS[block]
+            if kind == 'saw' and facing not in ('up', 'down'):
+                parts = ('mechanical_saw/blade_vertical_inactive',)
+            if kind in ('press', 'mixer', 'movePulley', 'spout'):
+                rotation = (0, 0)
+            model.update(actor={'type': kind, 'meshes': [self.part(path, rotation) for path in parts],
+                                'axis': axis, 'direction': DIRECTIONS.get(facing, DIRECTIONS['up'])})
+        if block in ('packager', 'repackager'):
+            yaw = HORIZONTAL_ANGLES.get(facing, 0)
+            model['actor'] = {'type': 'packager', 'direction': DIRECTIONS[facing],
+                              'meshes': [self.part('packager/hatch_' + kind, (0, yaw)) for kind in ('closed', 'open')]
+                              + [self.part(block + '/tray', (0, yaw))]}
+        if block == 'blaze_burner' and properties.get('blaze') not in ('none', None):
+            head = {'smouldering': 'inert', 'fading': 'idle', 'kindled': 'active', 'seething': 'super'}.get(properties['blaze'], 'idle')
+            model['body'].append(self.part('blaze_burner/blaze/' + head, (0, rotation[1])))
+        if not model['body']:
+            dynamic = {'factory_gauge': 'factory_gauge/panel', 'nixie_tubes': 'nixie_tube/block',
+                       'copycat_panel': 'copycat_base/panel', 'copycat_step': 'copycat_base/step',
+                       'steam_whistle_extension': 'steam_whistle/extension/small_single',
+                       'sail': 'white_sail', 'dyed_sails': 'white_sail', 'dyed_valve_handles': 'valve_handle'}
+            if block in dynamic:
+                model['body'].append(self.part(dynamic[block], (0, rotation[1])))
+        for key in ('body', 'spin'):
+            model[key] = [mesh for mesh in model[key] if mesh is not None]
+        if any(model[key] for key in ('body', 'spin', 'dial')) or model.get('actor'):
+            return self.store(model)
+        return None
+
+    def store(self, value):
+        self.values.append(value)
+        return len(self.values) - 1
+
+    def part(self, name, rotation):
+        try:
+            return self.assets.model('create:block/' + name, *rotation)
+        except (ValueError, KeyError):
+            return None
+
+    @lru_cache(maxsize=None)
+    def liquid(self, name, properties):
+        return self.assets.fluid(name, int(dict(properties).get('level', '0')))
+
+    def fluid_model(self, name):
+        return self.liquid(name, ())
+
+    @lru_cache(maxsize=None)
+    def item_mesh(self, name):
+        if not isinstance(name, str) or ':' not in name:
+            return None
+        namespace, local = name.split(':', 1)
+        try:
+            return self.assets.model(f'{namespace}:item/{local}')
+        except (ValueError, KeyError):
+            return None
+
+    def belt(self, properties):
+        facing = properties.get('facing', 'north')
+        slope = properties.get('slope', 'horizontal')
+        part = properties.get('part', 'middle')
+        diagonal = slope in ('upward', 'downward')
+        if slope == 'downward' or (slope == 'vertical' and facing in ('south', 'east')):
+            part = {'start': 'end', 'end': 'start'}.get(part, part)
+        if part not in ('start', 'end'):
+            part = 'middle'
+        yaw = HORIZONTAL_ANGLES.get(facing, 0) + (180 if slope == 'upward' else 270 if slope == 'sideways' else 0)
+        pitch = 90 if slope in ('sideways', 'vertical') else 0
+        names = ('diagonal_' + part,) if diagonal else (part, part + '_bottom')
+        axis = 'y' if slope == 'sideways' else 'x' if facing in ('north', 'south') else 'z'
+        spin = []
+        if properties.get('part') in ('start', 'end', 'pulley'):
+            spin.append(self.part('belt_pulley', (0, 90 if axis == 'x' else 0)))
+        return {'item': 'create:belt', 'body': [], 'spin': [mesh for mesh in spin if mesh is not None], 'dial': [], 'axis': axis,
+                'facing': DIRECTIONS[facing], 'slope': slope,
+                'actor': {'type': 'belt', 'meshes': [self.part('belt/' + name, (pitch, -yaw)) for name in names]}}
+
+    @lru_cache(maxsize=None)
+    def chest(self, layout, facing, item):
+        kind = 'trapped' if item == 'minecraft:trapped_chest' else 'normal'
+        texture = 'minecraft:entity/chest/' + kind + ('_' + layout if layout in ('left', 'right') else '')
+        start = 0 if layout == 'left' else 1
+        width = 15 if layout in ('left', 'right') else 14
+        boxes = [((start, 0, 1), (width, 10, 14), (0, 19), (0, 0, 0), (0, 0, 0)),
+                 ((start, 9, 1), (width, 5, 14), (0, 0), (0, 0, 0), (0, 0, 0)),
+                 (((0 if layout == 'left' else 15 if layout == 'right' else 7), 7, 14),
+                  (1 if width == 15 else 2, 4, 1), (0, 0), (0, 0, 0), (0, 0, 0))]
+        return self.assets.cuboids(texture, tuple(boxes), -HORIZONTAL_ANGLES.get(facing, 0))
+
+    @lru_cache(maxsize=None)
+    def entity(self, kind):
+        if kind == 'minecart':
+            boxes = tuple((corner, size, uv, pivot, angles) for corner, size, uv, pivot, angles in (
+                ((-10, -8, -1), (20, 16, 2), (0, 10), (0, 4, 0), (90, 0, 0)),
+                ((-8, -9, -1), (16, 8, 2), (0, 0), (-9, 4, 0), (0, 270, 0)),
+                ((-8, -9, -1), (16, 8, 2), (0, 0), (9, 4, 0), (0, 90, 0)),
+                ((-8, -9, -1), (16, 8, 2), (0, 0), (0, 4, -7), (0, 180, 0)),
+                ((-8, -9, -1), (16, 8, 2), (0, 0), (0, 4, 7), (0, 0, 0))))
+            return [self.assets.cuboids('minecraft:entity/minecart', boxes, origin=(0, 4, 0), invert_y=True)]
+        if kind == 'parrot':
+            texture = 'minecraft:entity/parrot/parrot_yellow_blue'
+            body = (((-1.5, 0, -1.5), (3, 6, 3), (2, 8), (0, 16.5, -3), (28, 0, 0)),
+                    ((-1.5, -1, -1), (3, 4, 1), (22, 1), (0, 21.07, 1.16), (60, 0, 0)),
+                    ((-1, -1.5, -1), (2, 3, 2), (2, 2), (0, 15.69, -2.76), (0, 0, 0)),
+                    ((-1, -.5, -2), (2, 1, 4), (10, 0), (0, 13.69, -3.76), (0, 0, 0)),
+                    ((-.5, -1, -.5), (1, 2, 1), (11, 7), (0, 15.19, -4.26), (0, 0, 0)),
+                    ((-.5, 0, -.5), (1, 2, 1), (16, 7), (0, 13.94, -5.21), (0, 0, 0)),
+                    ((0, -4, -2), (0, 5, 4), (2, 18), (0, 13.54, -2.61), (0, 0, 0)),
+                    ((-.5, 0, -.5), (1, 2, 1), (14, 18), (1, 22, -1.05), (0, 0, 0)),
+                    ((-.5, 0, -.5), (1, 2, 1), (14, 18), (-1, 22, -1.05), (0, 0, 0)))
+            wings = [(((-.5, 0, -1.5), (1, 5, 3), (19, 8), (0, 0, 0), (0, 0, 0)),)] * 2
+            return [self.assets.cuboids(texture, body, origin=(0, 24, 0), invert_y=True),
+                    *[self.assets.cuboids(texture, wing, origin=(0, 0, 0), invert_y=True) for wing in wings]]
+        if kind == 'blaze':
+            head = (((-4, -4, -4), (8, 8, 8), (0, 0), (0, 0, 0), (0, 0, 0)),)
+            rod = (((-1, -4, -1), (2, 8, 2), (0, 16), (0, 0, 0), (0, 0, 0)),)
+            return [self.assets.cuboids('minecraft:entity/blaze', box, origin=(0, 0, 0), invert_y=True) for box in (head, rod)]
+        return None
+
+
+def convert(entry, program, world, models, translations, ponder):
+    if 'entry' in entry:
+        owner, method = entry['entry']
+    else:
+        source, line = entry['source'].split('#L')
+        file = ponder / source.split('/ponder/')[-1]
+        owner = program.paths[file.resolve()]
+        method = re.search(r'\bvoid\s+(\w+)\s*\(', file.read_text().splitlines()[int(line) - 1])[1]
+    runtime = Runtime(world, models)
+    Java(program, owner, runtime).method(method, [runtime, Helper(world['size'])])
+    cells = sorted(runtime.original.keys() | runtime.blocks.keys())
+    index = {pos: i for i, pos in enumerate(cells)}
+    blocks = []
+    for p in cells:
+        state = runtime.original.get(p, State('minecraft:air', {}))
+        model = models.resolve(state)
+        if model is None and state.name not in models.ignored:
+            runtime.missing.add('model.' + state.name)
+        data = runtime.nbt.get(p, {})
+        block = {'pos': p, 'model': model, 'speed': data.get('Speed', 0)}
+        tank = data.get('TankContent', {})
+        if state.name == 'create:fluid_tank' and tank.get('Amount', 0):
+            fluid = models.fluid_model(tank.get('FluidName', 'minecraft:water'))
+            block['fluid'] = {'mesh': fluid, 'height': tank['Amount'] / (8000 * data.get('Size', 1) ** 2), 'width': data.get('Size', 1)}
+        blocks.append(block)
+    controls = {'rightClick': 'Right-click', 'leftClick': 'Left-click', 'scroll': 'Scroll'}
+    actions = []
+    fluid_amounts = {p: (block.get('TankContent') or {}).get('Amount', 0) for p, block in runtime.nbt.items()}
+    for op in runtime.actions:
+        if 'cells' in op:
+            op['cells'] = [index[p] for p in op['cells'] if p in index]
+            if not op['cells']:
+                continue
+        if op['op'] == 'block':
+            state = op.pop('state')
+            op['model'] = models.resolve(state)
+            if op['model'] is None and state.name not in models.ignored:
+                runtime.missing.add('model.' + state.name)
+        if op['op'] == 'control':
+            item = op.get('item')
+            if not isinstance(item, str) or item == 'minecraft:air':
+                op.pop('item', None)
+                item = None
+            op['text'] = ' / '.join(label for flag, label in controls.items() if op.get(flag)) or 'Use'
+            if op.get('whileSneaking'):
+                op['text'] = 'Sneak + ' + op['text'].lower()
+            if item:
+                translation = item.replace(':', '.')
+                op['text'] += ' · ' + (translations.get('item.' + translation) or translations.get('block.' + translation) or
+                                       item.rsplit(':', 1)[-1].replace('_', ' ').title())
+        if op['op'] == 'text' and op.get('shared'):
+            key = str(op.pop('shared'))
+            op['text'] = translations.get('create.ponder.shared.' + key, translations.get('ponder.shared.' + key, key))
+        if op['op'] == 'blockData':
+            data = op['data']
+            if 'amount' in data:
+                p = op['pos']
+                item = data.pop('fluid', 'minecraft:water').replace('flowing_', '')
+                change = data.pop('amount')
+                current = fluid_amounts.get(p, 0)
+                operation = data.pop('fluidOperation')
+                amount = max(0, current + change if operation in ('fill', 'drain') else change)
+                fluid_amounts[p] = amount
+                original = runtime.nbt.get(p, {})
+                width = original.get('Size', 1)
+                kind = runtime.original.get(p, State('minecraft:air', {})).name
+                if kind in ('create:fluid_tank', 'create:creative_fluid_tank', 'create:basin', 'create:item_drain'):
+                    capacity = (8000 * width ** 2) if kind == 'create:fluid_tank' else 1000
+                    data['fluid'] = {'mesh': models.fluid_model(item), 'height': amount / capacity, 'width': width}
+            data_fields = {'AnimatedSpeed', 'Running', 'RunningTicks', 'Offset', 'ProcessingTicks', 'fluid',
+                           'filter', 'displayItem', 'displayText', 'displayColor', 'signal', 'stationFlag', 'controls',
+                           'heldBox', 'previouslyUnwrapped', 'animationTicks', 'animationInward'}
+            for field in ('heldBox', 'previouslyUnwrapped'):
+                if field in data and isinstance(data[field], str):
+                    data[field] = models.item_mesh(data[field])
+            runtime.missing.update('blockData.' + field for field in data if field not in data_fields)
+        if op['op'] == 'sprite':
+            if isinstance(op.get('item'), str) and 'package' in op['item']:
+                mesh = models.item_mesh(op['item'])
+                if mesh is not None:
+                    op['meshes'] = [mesh]
+            elif not isinstance(op.get('item'), str):
+                op.pop('item', None)
+                op['meshes'] = models.entity(op['group'])
+                if not op['meshes']:
+                    runtime.missing.add('entity.' + op['group'])
+                    continue
+        try:
+            json.dumps(op, allow_nan=False)
+        except (ValueError, TypeError):
+            runtime.missing.add('data.' + op['op'])
+            continue
+        actions.append(op)
+    if world.get('entities'):
+        runtime.missing.add('entity.schematic')
+    duration = max(runtime.tick, *(op['tick'] + op.get('duration', 0) + 10 for op in actions))
+    keyframes = sorted({frame for frame in runtime.keyframes if runtime.finish is None or frame <= runtime.finish})
+    return {'id': entry['id'], 'title': entry['title'], 'base': runtime.base, 'config': runtime.config,
+            'duration': duration, 'blocks': blocks, 'keyframes': keyframes, 'actions': actions}, sorted(runtime.missing)
+
+
+def write(root, base, out, source_entries, assets, ignored, translations, packs):
+    if not source_entries:
+        return {}
+    ponder = root / 'src/main/java/com/simibubi/create/infrastructure/ponder'
+    source = Source([ponder / 'scenes', *packs['sources']], packs['registries'])
+    motion = out / 'motion'
+    motion.mkdir(exist_ok=True, parents=True)
+    models = Models(assets, ignored)
+    info = {}
+    worlds = {}
+    for entry in source_entries:
+        path = entry['path']
+        if path not in worlds:
+            worlds[path] = load(schematic(base, path))
+        try:
+            scene, missing = convert(entry, source, worlds[path], models, translations, ponder)
+            filename = entry['id'].replace(':', '---').replace('/', '--') + '.json'
+            (motion / filename).write_text(json.dumps(scene, ensure_ascii=False, separators=(',', ':')) + '\n')
+        except (AttributeError, KeyError, ValueError, TypeError) as error:
+            raise ValueError(f'{entry["id"]}: {error}') from error
+        info[entry['id']] = {'file': filename, 'limitations': missing}
+    assets.atlas(motion / 'textures.png')
+    (motion / 'models.json').write_text(json.dumps({'format': 1, 'meshes': assets.meshes, 'models': models.values, 'tileSize': assets.tile},
+                                                   separators=(',', ':')) + '\n')
+    print(f'Exported {len(info)} browser timelines; {sum(not entry["limitations"] for entry in info.values())} have no missing operations or models')
+    return info

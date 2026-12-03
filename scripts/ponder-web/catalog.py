@@ -6,6 +6,7 @@ import re
 import shutil
 
 from nbt import load
+from sourcepacks import schematic
 
 REGISTRATION = re.compile(r'"([^"]+)"\s*,\s*(\w+)::(\w+)')
 COMPONENT = re.compile(r'All(?:Blocks|Items)\.([A-Z_0-9]+)(\.toArray\(\))?')
@@ -159,29 +160,37 @@ def build_preview(path, world, parts, ignore):
             "blocks": blocks, "omitted": omitted}
 
 
-def write(root, base, jar, out, player, assets_class, ignore, language, animated, selected):
+def write(root, base, jar, out, player, assets_class, ignore, language, animated, selected, motion, packs):
     scenes, components = entries(root, language, selected)
+    scenes.update((identifier, scene) for identifier, scene in packs['scenes'].items() if not selected or identifier in selected)
+    for item, addons in packs['components'].items():
+        for scene_id in addons:
+            if scene_id in scenes:
+                components[item].append(scene_id)
     sprite_file = player.parent / "data/item-icons.json"
     atlas = json.loads(sprite_file.read_text())
     for scene in scenes.values():
-        scene["animated"] = scene["id"] in animated
+        scene["animated"] = scene["id"] in animated or scene["id"] in motion
+        if scene["id"] in motion:
+            scene["motion"] = motion[scene["id"]]
 
     icons = []
     assets = assets_class(base, jar, tile=18, columns=32)
     for item, storyboards in components.items():
-        title = language.get("block.create." + item) or language.get("item.create." + item)
-        key = "create:" + item
-        if atlas["items"].get(key) is None:
+        key = item if ':' in item else 'create:' + item
+        namespace, name = key.split(':', 1)
+        title = language.get(f'block.{namespace}.{name}') or language.get(f'item.{namespace}.{name}')
+        if namespace == 'create' and atlas["items"].get(key) is None:
             # Dynamic groups may name their item differently from the registration field.
             aliases = [item.replace("_postbox", "_package_postbox"), item.replace("orange_", "")]
             key = next(("create:" + alias for alias in aliases if "create:" + alias in atlas["items"]), key)
-        icon = {"id": item, "name": title or item.replace("_", " ").title(), "sprite": atlas["items"].get(key), "scenes": storyboards}
+        icon = {"id": item, "name": title or name.replace("_", " ").title(), "sprite": atlas["items"].get(key), "scenes": storyboards}
         if icon["sprite"] is None:
-            model = assets.renderer.model("create:item/" + item)
-            image = assets.renderer.render_geometry(assets.surfaces(model), 54, key)
+            model = assets.renderer.model(f'{namespace}:item/{name}')
+            image = assets.renderer.render(f'{namespace}:item/{name}', 54, key) if model else None
             if image is not None:
-                path = out / "component-icons" / (item + ".png")
-                path.parent.mkdir(exist_ok=True)
+                path = out / "component-icons" / (item.replace(':', '--').replace('/', '--') + ".png")
+                path.parent.mkdir(exist_ok=True, parents=True)
                 image.save(path, optimize=True)
                 icon["icon"] = "./component-icons/" + path.name
         icons.append(icon)
@@ -221,20 +230,20 @@ def write(root, base, jar, out, player, assets_class, ignore, language, animated
 
     structures = {}
     for entry in scenes.values():
+        entry.pop('entry', None)
         path = entry["path"]
         if path not in structures:
-            structures[path] = load(base[0] / "assets/create/ponder" / (path + ".nbt"))
+            structures[path] = load(schematic(base, path))
         world = structures[path]
-        entry["related"] = sorted({state["Name"].removeprefix("create:") for state in world["palette"]
-                                   if state["Name"].startswith("create:") and state["Name"][7:] in components})
+        identifiers = {state['Name'].removeprefix('create:') for state in world['palette']}
+        entry['related'] = sorted(identifiers & components.keys())
         if entry["animated"]:
             continue
         if path not in previews:
             previews[path] = build_preview(path, world, parts, ignore)
 
-    catalog = {"scenes": list(scenes.values()), "components": icons, "categories": categories(root, language, atlas),
-               "itemSprites": {item: atlas["items"].get(item) for item in
-                               ("create:wrench", "create:andesite_casing", "create:brass_casing")},
+    catalog = {"scenes": list(scenes.values()), "components": icons, "categories": categories(root, language, atlas) + packs['categories'],
+               "itemSprites": atlas["items"],
                "iconAtlas": {"image": icon_image, "columns": atlas["columns"], "rows": atlas["rows"]}}
     (out / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")) + "\n")
     if previews:

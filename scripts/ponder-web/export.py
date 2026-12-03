@@ -13,10 +13,11 @@ from zipfile import ZipFile
 from math import ceil
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops
 
 from nbt import load
 import catalog
+from sourcepacks import load_manifests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from render_item_model import ItemRenderer, resource, rotation  # noqa: E402
 
@@ -25,7 +26,8 @@ PLAYER = HERE.parents[1] / "src/assets/ponder-web"
 SCENES = ("shaft/relay", "shaft/encasing", "cog/small", "cog/large", "cog/speedup", "cog/encasing")
 TILE = 66
 COLUMNS = 8
-IGNORE = {"minecraft:air", "minecraft:structure_void", "minecraft:cave_air"}
+IGNORE = {"minecraft:air", "minecraft:structure_void", "minecraft:cave_air", "minecraft:barrier",
+          "create:crushing_wheel_controller", "create:water_wheel_structure"}
 
 
 def method(source, name):
@@ -69,6 +71,7 @@ class Assets:
         self.renderer = ItemRenderer(self.read)
         self.meshes = []
         self.textures = {}
+        self.texture_images = {}
         self.tile = tile
         self.columns = columns
 
@@ -167,11 +170,70 @@ class Assets:
             result["body"].extend(self.model("create:block/gauge/speedometer/head", 0, y) for y in angles)
         return result
 
+    @lru_cache(maxsize=None)
+    def fluid(self, name, level):
+        ns, kind = resource(name)
+        location = f'{ns}:block/{kind}_still' if ns == 'minecraft' else f'{ns}:fluid/{kind}_still'
+        image = self.renderer.texture(location)
+        if image is None:
+            return None
+        image = image.crop((0, 0, image.width, image.width))
+        if name == 'minecraft:water':
+            alpha = image.getchannel('A')
+            image = ImageChops.multiply(image, Image.new('RGBA', image.size, (63, 118, 228, 255)))
+            image.putalpha(alpha)
+        self.texture_images[location] = image
+        tile = self.textures.setdefault(location, len(self.textures))
+        uv = [tile % self.columns * self.tile + 1.5, tile // self.columns * self.tile + 1.5]
+        top = .5 - ((level % 8 + 1) / 9 if level < 8 else 0)
+        points = [(-.5, -.5, -.5), (.5, -.5, -.5), (.5, -.5, .5), (-.5, -.5, .5),
+                  (-.5, top, -.5), (.5, top, -.5), (.5, top, .5), (-.5, top, .5)]
+        faces = [(0, 1, 2, 3), (7, 6, 5, 4), (4, 5, 1, 0), (5, 6, 2, 1), (6, 7, 3, 2), (7, 4, 0, 3)]
+        normals = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0)]
+        texture = [(uv[0] + x * (self.tile - 3), uv[1] + y * (self.tile - 3)) for x, y in [(0, 0), (1, 0), (1, 1), (0, 1)]]
+        self.meshes.append([p for face, normal in zip(faces, normals) for i in (0, 1, 2, 0, 2, 3)
+                            for p in (*points[face[i]], *texture[i], *normal)])
+        return len(self.meshes) - 1
+
+    @lru_cache(maxsize=None)
+    def cuboids(self, texture, boxes, y_rotation=0, origin=(8, 8, 8), invert_y=False):
+        """Build the six-face UV layout used by vanilla entity and block-entity cuboids."""
+        width, height = self.renderer.texture(texture).size
+        tile = self.textures.setdefault(texture, len(self.textures))
+        uv_origin = np.array([tile % self.columns, tile // self.columns]) * self.tile + 1.5
+        base_matrix = rotation('y', y_rotation) @ np.diag([1, -1 if invert_y else 1, 1])
+        vertices = []
+        for corner, size, uv, pivot, angles in boxes:
+            x, y, z = corner
+            w, h, d = size
+            u, v = uv
+            points = [(x, y, z), (x+w, y, z), (x+w, y+h, z), (x, y+h, z),
+                      (x, y, z+d), (x+w, y, z+d), (x+w, y+h, z+d), (x, y+h, z+d)]
+            matrix = rotation('z', angles[2]) @ rotation('y', angles[1]) @ rotation('x', angles[0])
+            points = (np.array(points) @ matrix.T + pivot - origin) @ base_matrix.T / 16
+            faces = [((5, 4, 0, 1), (u+d, v, u+d+w, v+d), (0, -1, 0)),
+                     ((2, 3, 7, 6), (u+d+w, v+d, u+d+2*w, v), (0, 1, 0)),
+                     ((0, 4, 7, 3), (u, v+d, u+d, v+d+h), (-1, 0, 0)),
+                     ((1, 0, 3, 2), (u+d, v+d, u+d+w, v+d+h), (0, 0, -1)),
+                     ((5, 1, 2, 6), (u+d+w, v+d, u+2*d+w, v+d+h), (1, 0, 0)),
+                     ((4, 5, 6, 7), (u+2*d+w, v+d, u+2*d+2*w, v+d+h), (0, 0, 1))]
+            for indices, (u1, v1, u2, v2), normal in faces:
+                tex = np.array([(u2, v1), (u1, v1), (u1, v2), (u2, v2)]) / [width, height]
+                tex = tex * (self.tile - 3) + uv_origin
+                transformed = base_matrix @ matrix @ normal
+                for i in (0, 1, 2, 0, 2, 3):
+                    vertices.extend(round(float(n), 5) for n in (*points[indices[i]], *tex[i], *transformed))
+        self.meshes.append(vertices)
+        return len(self.meshes) - 1
+
     def atlas(self, path):
         tile_size, columns = self.tile, self.columns
         atlas = Image.new("RGBA", (columns * tile_size, max(1, ceil(len(self.textures) / columns)) * tile_size))
         for texture, tile in self.textures.items():
-            image = self.renderer.texture(texture).resize((tile_size - 2, tile_size - 2), Image.Resampling.NEAREST)
+            image = self.texture_images.get(texture) or self.renderer.texture(texture)
+            if image.height > image.width and self.read('assets/{}/textures/{}.png.mcmeta'.format(*resource(texture))):
+                image = image.crop((0, 0, image.width, image.width))
+            image = image.resize((tile_size - 2, tile_size - 2), Image.Resampling.NEAREST)
             atlas.paste(image, (tile % columns * tile_size + 1, tile // columns * tile_size + 1))
         atlas.save(path, optimize=True)
 
@@ -284,14 +346,16 @@ def main():
     parser.add_argument("minecraft_client_jar", type=Path)
     parser.add_argument("--out", type=Path, default=PLAYER)
     parser.add_argument("--scene", action="append", help="Registered storyboard path. Repeat to export several scenes.")
+    parser.add_argument("--include", type=Path, action="append", default=[], help="Additional Ponder registration manifest.")
     args = parser.parse_args()
-    roots = [args.create_checkout / "src" / kind / "resources" for kind in ("main", "generated")]
-    identifiers = args.scene or SCENES
+    packs = load_manifests(args.include)
+    roots = [args.create_checkout / "src" / kind / "resources" for kind in ("main", "generated")] + packs["resources"]
+    identifiers = [identifier for identifier in SCENES if not args.scene or identifier in args.scene]
     worlds = {key: load(roots[0] / "assets/create/ponder" / (key + ".nbt")) for key in identifiers}
-    log = record(args.create_checkout, identifiers, list(worlds.values()))
+    log = record(args.create_checkout, identifiers, list(worlds.values())) if identifiers else ''
     args.out.mkdir(parents=True, exist_ok=True)
     if args.out.resolve() != PLAYER:
-        for name in ("index.html", "viewer.html", "player.js", "scene.js", "renderer.js", "navigation.js"):
+        for name in ("index.html", "viewer.html", "viewer-v3.html", "player.js", "scene.js", "renderer.js", "navigation.js", "motion.js"):
             shutil.copyfile(PLAYER / name, args.out / name)
         shutil.copyfile(PLAYER.parent / "fonts/minecraft.otf", args.out / "minecraft.otf")
         style = (PLAYER / "player.css").read_text().replace("../fonts/minecraft.otf", "./minecraft.otf")
@@ -299,13 +363,26 @@ def main():
     with ZipFile(args.minecraft_client_jar) as jar:
         assets = Assets(roots, jar)
         language = json.loads((roots[1] / "assets/create/lang/en_us.json").read_text())
+        for root in packs['resources']:
+            for translation in root.glob('assets/*/lang/en_us.json'):
+                language.update(json.loads(translation.read_text()))
         scenes = export_scenes(log, worlds, assets, language)
         assets.atlas(args.out / "textures.png")
         if args.out.resolve() == PLAYER:
             icon = assets.renderer.render("create:item/goggles", 96, "create:goggles")
             icon.save(PLAYER.parent / "icons/ponder.png", optimize=True)
+        animated = {scene["id"] for scene in scenes}
+        selected = set(args.scene) if args.scene else None
+        entries, _ = catalog.entries(args.create_checkout, language, selected)
+        entries.update((identifier, scene) for identifier, scene in packs['scenes'].items() if not selected or identifier in selected)
+        sources = [entry for scene_id, entry in entries.items() if scene_id not in animated]
+        if sources:
+            from motion import write
+            motion = write(args.create_checkout, roots, args.out, sources, Assets(roots, jar, tile=18, columns=64), IGNORE, language, packs)
+        else:
+            motion = {}
         catalog.write(args.create_checkout, roots, jar, args.out, PLAYER, Assets, IGNORE, language,
-                      {scene["id"] for scene in scenes}, set(identifiers) if args.scene else None)
+                      animated, selected, motion, packs)
     (args.out / "scenes.json").write_text(json.dumps({"format": 1, "scenes": scenes, "meshes": assets.meshes},
                                                     separators=(",", ":"), ensure_ascii=False) + "\n")
     for scene in scenes:

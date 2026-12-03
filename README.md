@@ -84,17 +84,39 @@ The recordings were rendered in Minecraft 1.21.1 with Create 6.0.10 and Ponder 1
 
 ### Browser Ponder viewer
 
-The Ponder tab embeds the standalone player at `assets/ponder-web/viewer.html`. Existing links to `assets/ponder-web/index.html` forward to this viewer with their scene and timestamp. The exporter reads original NBT structures, blockstates, models and textures. It resolves storyboard methods through Create's registrations and runs their Java bodies with the small SceneBuilder adapter in `scripts/ponder-web/Recorder.java`. Java, Pillow and NumPy are needed during export. Playback runs in a browser with WebGL and supports chapter jumps, scrubbing, and rotating the view.
+The Ponder tab embeds `assets/ponder-web/viewer-v3.html`. Existing viewer links retain their block, scene and timestamp. The browser plays the original Create 6.0.10 storyboards with WebGL, chapter jumps, scrubbing and block inspection. The library follows the in-game categories and registration order. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
+
+The offline exporter reads the original Java storyboards, NBT structures, blockstates, models and textures. It converts the storyboard operations into a timeline that the browser can replay at any tick. Install Java 21, Pillow, NumPy and `javalang` for export. Both export and playback work without launching Minecraft.
 
 ```sh
+python3 -m pip install Pillow numpy javalang==0.13.0
 python3 scripts/ponder-web/export.py /path/to/Create minecraft-client.jar
-python3 scripts/ponder-web/export.py /path/to/Create minecraft-client.jar --scene cog/speedup --out /tmp/ponder-viewer
+python3 scripts/ponder-web/export.py /path/to/Create minecraft-client.jar --scene mechanical_pump/flow --out /tmp/ponder-viewer
 python3 -m http.server 3000 --directory /tmp/ponder-viewer
 ```
 
-The library indexes all 169 registered Create 6.0.10 storyboards and follows the original per-block order and Ponder Index categories. The block icons, arrows and scene list all use that registration data. Inspect blocks in the viewport or follow the related-block links to switch to another component's storyboards. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
+All 169 Create storyboards have a playable timeline. The six original Shaft and Cogwheel demos use `Recorder.java`. The rest use the shared `storyboard.py` adapter. The generated catalog records unsupported callbacks and missing model data per scene. The web renderer approximates game lighting, particle effects and item physics. [Ponder rendering and instructions](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation).
 
-Six kinetic scenes have interactive playback with the original timing, callouts and keyframes. The other entries show rotatable previews of the starting NBT schematics and the original English tutorial text where available. Previews omit entities and models that require the game's rendering code. In the animated scenes, particle drawings and callout placement are approximations. [Create kinetic storyboards](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/scenes/KineticsScenes.java) · [Ponder render and instruction source](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation).
+Use `--include /path/to/addon-ponder.json` to add storyboard registrations. Source and resource roots are relative to the manifest. Use `namespace:path` for resources from another mod. The adapter shares selection, world, effect and overlay operations across manifests. Custom Java instructions and special models can be implemented in `storyboard.py`, `motion.py` and `renderer.js` and reused by any scene that needs them.
+
+```json
+{
+  "namespace": "example",
+  "label": "Example add-on",
+  "sources": ["src/main/java/example/ponder"],
+  "resources": ["src/main/resources", "src/generated/resources"],
+  "registries": {"ExampleBlocks": "example"},
+  "scenes": [
+    {
+      "id": "machine/intro",
+      "structure": "machine/intro",
+      "entry": "example.ponder.MachineScenes::intro",
+      "title": "Using the machine",
+      "items": ["machine"]
+    }
+  ]
+}
+```
 
 ### Interface imagery
 

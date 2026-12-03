@@ -76,7 +76,9 @@ export function installNavigation(catalog, activate) {
     position = index;
     const selected = scenes.get(component.scenes[position]);
     byId('scene-title').textContent = selected.title;
-    byId('scene-source').href = selected.source;
+    const source = byId('scene-source');
+    source.hidden = !selected.source;
+    if (selected.source) source.href = selected.source;
     byId('scene-position').textContent = `${component.name} · ${position + 1} / ${component.scenes.length}`;
     previous.disabled = position === 0;
     next.disabled = position === component.scenes.length - 1;
