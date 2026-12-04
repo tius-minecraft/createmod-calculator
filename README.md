@@ -84,9 +84,13 @@ The recordings were rendered in Minecraft 1.21.1 with Create 6.0.10 and Ponder 1
 
 ### Browser Ponder viewer
 
-The Ponder tab embeds `assets/ponder-web/viewer-v6.html`. Existing viewer links retain their block, scene and timestamp. The browser plays the original Create 6.0.10 storyboards with WebGL, chapter jumps, scrubbing and block inspection. The library follows the in-game categories and registration order. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
+The Ponder tab embeds `assets/ponder-web/viewer-v7.html`. Existing viewer links retain their block, scene and timestamp. The library follows the in-game categories and registration order. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
 
-The offline exporter reads the original Java storyboards, NBT structures, blockstates, models and textures. It converts the storyboard operations into a timeline that the browser can replay at any tick. Install Java 21, Pillow, NumPy and `javalang` for export. Both export and playback work without launching Minecraft.
+The website plays all 169 Create 6.0.10 storyboards from geometry submitted by the original Ponder runtime. Recordings include one frame per game tick, animated texture frames with their original timing, native chapter markers, and text and control overlays. The browser replays them with WebGL. Large recordings are split into ranges so the viewer can request the geometry for the current part alongside its textures.
+
+#### Legacy adapter
+
+The offline adapter remains available as a local tool. Its exporter reads the original Java storyboards, NBT structures, blockstates, models and textures, and converts storyboard operations into a timeline. Install Java 21, Pillow, NumPy and `javalang` for export. Export and playback run without launching Minecraft.
 
 ```sh
 python3 -m pip install Pillow numpy javalang==0.13.0
@@ -95,11 +99,11 @@ python3 scripts/ponder-web/export.py /path/to/Create minecraft-client.jar --scen
 python3 -m http.server 3000 --directory /tmp/ponder-viewer
 ```
 
-All 169 Create storyboards have a playable timeline. The six original Shaft and Cogwheel demos use `Recorder.java`. The rest use the shared `storyboard.py` adapter. The generated catalog records unsupported callbacks and missing model data per scene. The web renderer approximates game lighting, particle effects and item physics. [Ponder rendering and instructions](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation).
+The six original Shaft and Cogwheel demos use `Recorder.java`. The remaining legacy timelines use the shared `storyboard.py` adapter. The generated catalog records unsupported callbacks and missing model data per scene. The legacy renderer approximates game lighting, particle effects and item physics. [Ponder rendering and instructions](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation).
 
-**Recorded from Create** replays geometry submitted by the original Ponder runtime. The **Browser adapter** option uses the existing renderer and keeps the same scene, seek time and camera angle when switching. The recording contains one frame per game tick, native chapter markers, and text and control overlays. The browser uses a WebGL projection and materials for playback. Block inspection remains available in Browser adapter mode. Large recordings are split into ranges so seeking loads only the geometry for the current part.
+#### Regenerating recordings
 
-To regenerate the recordings on Linux, use a local Minecraft 1.21.1 installation with NeoForge 21.1.219, Java 21 and Xvfb. The exporter uses a disposable flat world on the virtual display. It loads the supplied mod JARs, discovers entries in the Ponder registry, and records the original renderers. To include other mods, pass each add-on and its dependencies with additional `--mod` arguments. `pack.py` validates the frame data and matches recordings to the browser catalog. It uses NumPy. To show add-on recordings in the comparison library, match them against a catalog exported with the add-on manifest.
+To regenerate the recordings on Linux, use a local Minecraft 1.21.1 installation with NeoForge 21.1.219, Java 21 and Xvfb. The exporter uses a disposable flat world on the virtual display. It loads the supplied mod JARs, discovers entries in the Ponder registry, and records the original renderers. To include other mods, pass each add-on and its dependencies with additional `--mod` arguments. `pack.py` uses NumPy to validate the frame data and match recordings to the browser catalog. Add-on recordings can be matched against a catalog exported with the add-on manifest.
 
 ```sh
 python3 scripts/ponder-capture/export.py \

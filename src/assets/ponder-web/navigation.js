@@ -88,20 +88,16 @@ export function installNavigation(catalog, activate) {
     list.replaceChildren(...component.scenes.map((id, i) => {
       const scene = scenes.get(id);
       const row = document.createElement('li'), button = document.createElement('button');
-      const name = document.createElement('span'), kind = document.createElement('small');
       button.type = 'button';
       button.className = 'scene-choice';
       button.setAttribute('aria-current', String(i === position));
-      name.textContent = scene.title;
-      kind.textContent = scene.animated ? 'Animated' : 'Schematic';
-      button.append(name, kind);
+      button.textContent = scene.title;
       button.addEventListener('click', () => choose(component, i));
       row.append(button);
       return row;
     }));
     if (writeUrl) {
       const parameters = new URLSearchParams({ component: component.id, scene: selected.id });
-      if (new URLSearchParams(location.search).get('playback') === 'recording') parameters.set('playback', 'recording');
       history.replaceState(null, '', '?' + parameters);
     }
     activate(selected, component.id, initialTick);

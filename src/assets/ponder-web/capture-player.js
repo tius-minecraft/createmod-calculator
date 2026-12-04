@@ -1,4 +1,4 @@
-import { clamp } from './scene.js?v=6';
+import { clamp } from './scene.js?v=7';
 
 const stride = 28;
 const quadLimit = 65532;
@@ -19,18 +19,22 @@ function readRecording(buffer, scene, materials) {
   };
   if (uint() !== 0x50434150) throw new Error('Unsupported Ponder recording.');
   const version = uint();
-  if (version !== 1 && version !== 2) throw new Error('Unsupported Ponder recording.');
+  if (![1, 2, 3].includes(version)) throw new Error('Unsupported Ponder recording.');
   const meshCount = uint();
   const frameCount = uint();
   if (meshCount !== scene.meshCount || frameCount !== scene.duration + 1) throw new Error('Incomplete Ponder recording.');
-  const positionScale = version === 2 ? uint() : 1;
+  const positionScale = version >= 2 ? uint() : 1;
+  const positionBytes = version === 3 ? 3 : 2;
+  const uvOffset = positionBytes * 3;
+  const packedStride = uvOffset + 16;
+  const uvScale = version === 3 ? 1048576 : 65536;
   const references = new Uint32Array(meshCount);
   let bytes = 0;
   const meshes = Array.from({ length: meshCount }, (_, id) => {
     const material = uint();
-    const count = version === 2 ? uint() : uint() / stride;
-    const reference = version === 2 ? uint() : 0xffffffff;
-    const length = count * (version === 2 ? 22 : stride);
+    const count = version >= 2 ? uint() : uint() / stride;
+    const reference = version >= 2 ? uint() : 0xffffffff;
+    const length = count * (version >= 2 ? packedStride : stride);
     if (!materials[material] || !Number.isInteger(count) || !count || length > buffer.byteLength - offset ||
         (reference !== 0xffffffff && reference >= id)) {
       throw new Error('Invalid geometry in Ponder recording.');
@@ -65,9 +69,9 @@ function readRecording(buffer, scene, materials) {
     const packed = new Uint8Array(mesh.length);
     const base = previous.get(mesh.reference);
     if (mesh.reference !== 0xffffffff && base?.length !== packed.length) throw new Error('Invalid mesh reference.');
-    for (let channel = 0; channel < 22; channel++) {
+    for (let channel = 0; channel < packedStride; channel++) {
       for (let vertex = 0; vertex < mesh.count; vertex++) {
-        const position = vertex * 22 + channel;
+        const position = vertex * packedStride + channel;
         packed[position] = payload[channel * mesh.count + vertex] + (base?.[position] ?? 0);
       }
     }
@@ -75,13 +79,15 @@ function readRecording(buffer, scene, materials) {
     if (base && --references[mesh.reference] === 0) previous.delete(mesh.reference);
     const attributes = new DataView(packed.buffer);
     for (let vertex = 0; vertex < mesh.count; vertex++) {
-      const input = vertex * 22, output = mesh.offset + vertex * stride;
+      const input = vertex * packedStride, output = mesh.offset + vertex * stride;
       for (let axis = 0; axis < 3; axis++) {
-        gpu.setFloat32(output + axis * 4, attributes.getInt16(input + axis * 2, true) / positionScale, true);
+        const start = input + axis * positionBytes;
+        const value = positionBytes === 3 ? (attributes.getInt32(start, true) << 8) >> 8 : attributes.getInt16(start, true);
+        gpu.setFloat32(output + axis * 4, value / positionScale, true);
       }
-      gpu.setFloat32(output + 12, attributes.getInt32(input + 6, true) / 65536, true);
-      gpu.setFloat32(output + 16, attributes.getInt32(input + 10, true) / 65536, true);
-      vertices.set(packed.subarray(input + 14, input + 22), output + 20);
+      gpu.setFloat32(output + 12, attributes.getInt32(input + uvOffset, true) / uvScale, true);
+      gpu.setFloat32(output + 16, attributes.getInt32(input + uvOffset + 4, true) / uvScale, true);
+      vertices.set(packed.subarray(input + uvOffset + 8, input + packedStride), output + 20);
     }
   }
   return { vertices, meshes, frames };
@@ -89,7 +95,7 @@ function readRecording(buffer, scene, materials) {
 
 let catalogRequest;
 export function loadCaptureCatalog() {
-  catalogRequest ??= fetch('./capture/index.json?v=6')
+  catalogRequest ??= fetch('./capture/index.json?v=7')
     .then(response => response.ok ? response.json() : null)
     .then(data => {
       if (!data) return null;
@@ -111,14 +117,14 @@ function loadImage(name) {
     textures.set(name, new Promise((resolve, reject) => {
       image.onload = () => resolve(image);
       image.onerror = () => { textures.delete(name); reject(new Error('A Ponder recording texture failed to load.')); };
-      image.src = './capture/textures/' + name + '?v=6';
+      image.src = './capture/textures/' + name + '?v=7';
     }));
   }
   return textures.get(name);
 }
 
-export async function loadCapture(catalog, scene, signal) {
-  const response = await fetch('./capture/' + scene.file + '?v=6', { signal });
+async function loadGeometry(scene, signal) {
+  const response = await fetch('./capture/' + scene.file + '?v=7', { signal });
   if (!response.ok) throw new Error('Ponder recording could not be loaded.');
   let buffer = await response.arrayBuffer();
   if (new DataView(buffer).getUint16(0) === 0x1f8b) {
@@ -126,11 +132,26 @@ export async function loadCapture(catalog, scene, signal) {
     const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
     buffer = await new Response(stream).arrayBuffer();
   }
+  return buffer;
+}
+
+async function loadTextures(catalog, names, animations) {
+  return new Map(await Promise.all([...names].map(async name => {
+    const sheet = (!animations || animations.includes(name)) && catalog.animations?.[name];
+    const [image, frames] = await Promise.all([loadImage(name), sheet && loadImage(sheet.file)]);
+    return [name, { image, frames, sprites: sheet?.sprites }];
+  })));
+}
+
+export async function loadCapture(catalog, scene, signal) {
+  const [buffer, images] = await Promise.all([
+    loadGeometry(scene, signal),
+    scene.textures && loadTextures(catalog, scene.textures, scene.animations),
+  ]);
+  signal?.throwIfAborted();
   const recording = readRecording(buffer, scene, catalog.materials);
-  const materialIds = new Set(recording.meshes.map(mesh => mesh.material));
-  const names = new Set([...materialIds].map(id => catalog.materials[id].texture).filter(Boolean));
-  const images = new Map(await Promise.all([...names].map(async name => [name, await loadImage(name)])));
-  return { ...recording, images };
+  const names = new Set(recording.meshes.map(mesh => catalog.materials[mesh.material].texture).filter(Boolean));
+  return { ...recording, images: images ?? await loadTextures(catalog, names, scene.animations) };
 }
 
 const radians = Math.PI / 180;
@@ -165,13 +186,15 @@ void main() {
 const fragmentShader = `
 precision mediump float;
 uniform sampler2D sprite;
+uniform sampler2D emission;
 uniform float repeatUv;
 uniform float translucent;
 varying UV_PRECISION vec2 texCoord;
 varying vec4 color;
 void main() {
   vec2 uv = repeatUv > 0. ? fract(texCoord) : texCoord;
-  vec4 pixel = texture2D(sprite, uv) * color;
+  vec4 texel = texture2D(sprite, uv);
+  vec4 pixel = vec4(texel.rgb * mix(color.rgb, vec3(1.), texture2D(emission, uv).r), texel.a * color.a);
   if (pixel.a < (translucent > 0. ? .004 : .1)) discard;
   gl_FragColor = pixel;
 }`;
@@ -188,7 +211,8 @@ function compile(gl, program, kind, source, precision) {
 export class CaptureRenderer {
   constructor(canvas) {
     this.canvas = canvas;
-    const gl = canvas.getContext('webgl', { alpha: true, antialias: true });
+    // Multisampling can sample outside individual sprite UVs where adjacent block faces meet.
+    const gl = canvas.getContext('webgl', { alpha: true, antialias: false });
     if (!gl) throw new Error('Ponder needs WebGL.');
     this.gl = gl;
     this.materialTextures = new Map();
@@ -199,6 +223,7 @@ export class CaptureRenderer {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
+    gl.uniform1i(gl.getUniformLocation(program, 'emission'), 1);
     this.uniform = Object.fromEntries(['camera', 'center', 'zoom', 'repeatUv', 'translucent']
       .map(name => [name, gl.getUniformLocation(program, name)]));
     this.attributes = [['position', 3, gl.FLOAT, false, 0], ['uv', 2, gl.FLOAT, false, 12],
@@ -217,7 +242,9 @@ export class CaptureRenderer {
     gl.clearColor(0, 0, 0, 0);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.frontFace(gl.CCW);
+    gl.depthFunc(gl.LEQUAL);
     this.white = this.uploadTexture(null);
+    this.noEmission = this.uploadEmission(1, 1, new Uint8Array(1));
   }
 
   uploadTexture(image) {
@@ -233,6 +260,20 @@ export class CaptureRenderer {
     return texture;
   }
 
+  uploadEmission(width, height, pixels) {
+    const { gl } = this;
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, width, height, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, pixels);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
   load(recording, materials) {
     this.materials = materials;
     this.meshes = recording.meshes;
@@ -240,12 +281,81 @@ export class CaptureRenderer {
     const { gl } = this;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, recording.vertices, gl.STATIC_DRAW);
-    for (const [name, image] of recording.images) {
-      if (!this.materialTextures.has(name)) this.materialTextures.set(name, this.uploadTexture(image));
+    this.activeTextures = [];
+    for (const [name, source] of recording.images) {
+      let entry = this.materialTextures.get(name);
+      if (!entry) {
+        entry = { texture: this.uploadTexture(source.image) };
+        this.materialTextures.set(name, entry);
+      }
+      if (source.frames) {
+        if (!entry.animations) Object.assign(entry, this.prepareAnimation(source));
+        this.activeTextures.push(entry);
+      }
     }
   }
 
-  draw(scene, frame, tick, yawOffset) {
+  prepareAnimation({ image, frames, sprites }) {
+    if (!frames) return {};
+    const canvas = document.createElement('canvas');
+    canvas.width = frames.width;
+    canvas.height = frames.height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(frames, 0, 0);
+    const pitch = Math.max(...sprites.map(sprite => sprite.width));
+    const mask = new Uint8Array(image.width * image.height);
+    const animations = sprites.map(sprite => {
+      const { width, height, durations, start, x, y } = sprite;
+      const frame = index => {
+        const pixels = new Uint8Array(width * height * 4);
+        for (let row = 0; row < height;) {
+          const source = start + index * height + row;
+          const top = source % frames.height;
+          const rows = Math.min(height - row, frames.height - top);
+          const data = context.getImageData(Math.floor(source / frames.height) * pitch, top, width, rows).data;
+          pixels.set(data, row * width * 4);
+          row += rows;
+        }
+        return pixels;
+      };
+      if (sprite.emissive) {
+        for (let row = y; row < y + height; row++) mask.fill(255, row * image.width + x, row * image.width + x + width);
+      }
+      return { ...sprite, pixels: durations.map((_, index) => frame(index)),
+        length: durations.reduce((total, duration) => total + duration, 0),
+        lastFrame: -1, lastOffset: -1, mixed: sprite.interpolate ? new Uint8Array(width * height * 4) : null };
+    });
+    return { animations, emission: sprites.some(sprite => sprite.emissive)
+      ? this.uploadEmission(image.width, image.height, mask) : this.noEmission };
+  }
+
+  animate(tick) {
+    const { gl } = this;
+    for (const { texture, animations } of this.activeTextures) {
+      if (!animations) continue;
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      for (const sprite of animations) {
+        let offset = Math.floor(tick) % sprite.length, frame = 0;
+        while (offset >= sprite.durations[frame]) offset -= sprite.durations[frame++];
+        if (!sprite.interpolate) offset = 0;
+        if (frame === sprite.lastFrame && offset === sprite.lastOffset) continue;
+        sprite.lastFrame = frame;
+        sprite.lastOffset = offset;
+        let pixels = sprite.pixels[frame];
+        if (offset && sprite.mixed) {
+          const next = sprite.pixels[(frame + 1) % sprite.pixels.length];
+          const progress = offset / sprite.durations[frame];
+          for (let i = 0; i < pixels.length; i++) {
+            sprite.mixed[i] = (i + 1) % 4 ? pixels[i] + progress * (next[i] - pixels[i]) : pixels[i];
+          }
+          pixels = sprite.mixed;
+        }
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, sprite.x, sprite.y, sprite.width, sprite.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      }
+    }
+  }
+
+  draw(scene, frame, tick, yawOffset, timelineTick = tick) {
     const { gl, canvas, uniform } = this;
     const width = canvas.clientWidth, height = canvas.clientHeight;
     const dpr = Math.min(devicePixelRatio || 1, 2);
@@ -265,6 +375,8 @@ export class CaptureRenderer {
     gl.uniform3fv(uniform.center, this.center);
     gl.uniform2f(uniform.zoom, 2 * this.scale / Math.max(1, width), 2 * this.scale / Math.max(1, height));
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    this.animate(timelineTick);
+    this.boundMaterial = undefined;
 
     const blended = [];
     for (const id of sample.draws) {
@@ -279,13 +391,20 @@ export class CaptureRenderer {
   drawMesh(mesh, material) {
     const { gl, uniform } = this;
     const { mode, texture, repeat, cull, depthTest, depthWrite, translucent } = material;
-    gl.bindTexture(gl.TEXTURE_2D, this.materialTextures.get(texture) ?? this.white);
-    gl.uniform1f(uniform.repeatUv, repeat ? 1 : 0);
-    gl.uniform1f(uniform.translucent, translucent ? 1 : 0);
-    (cull ? gl.enable : gl.disable).call(gl, gl.CULL_FACE);
-    (depthTest ? gl.enable : gl.disable).call(gl, gl.DEPTH_TEST);
-    (translucent ? gl.enable : gl.disable).call(gl, gl.BLEND);
-    gl.depthMask(depthWrite && !translucent);
+    if (this.boundMaterial !== material) {
+      this.boundMaterial = material;
+      const source = this.materialTextures.get(texture);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, source?.emission ?? this.noEmission);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, source?.texture ?? this.white);
+      gl.uniform1f(uniform.repeatUv, repeat ? 1 : 0);
+      gl.uniform1f(uniform.translucent, translucent ? 1 : 0);
+      (cull ? gl.enable : gl.disable).call(gl, gl.CULL_FACE);
+      (depthTest ? gl.enable : gl.disable).call(gl, gl.DEPTH_TEST);
+      (translucent ? gl.enable : gl.disable).call(gl, gl.BLEND);
+      gl.depthMask(depthWrite && !translucent);
+    }
     const primitive = mode === 'QUADS' ? gl.TRIANGLES :
       mode === 'DEBUG_LINES' ? gl.LINES : mode === 'DEBUG_LINE_STRIP' ? gl.LINE_STRIP : index(mode);
     if (primitive === undefined) return;

@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Mod(value = "ponder_capture", dist = Dist.CLIENT)
 public final class CaptureMod {
@@ -102,11 +103,12 @@ public final class CaptureMod {
             }
         }
         try (var writer = Files.newBufferedWriter(output.resolve("index.json"))) {
-            JSON.toJson(new Index(1, List.copyOf(records.values()), textures.materials(), errors), writer);
+            JSON.toJson(new Index(1, List.copyOf(records.values()), textures.materials(), textures.animations(), errors), writer);
         }
         System.out.printf("PONDER recorded %d scenes with %d errors%n", records.size(), errors.size());
     }
 
     private record Index(int version, List<SceneCapture.Recording> scenes,
-                         List<CaptureTextures.Material> materials, List<String> errors) {}
+                         List<CaptureTextures.Material> materials, Map<String, AtlasAnimations.Sheet> animations,
+                         List<String> errors) {}
 }

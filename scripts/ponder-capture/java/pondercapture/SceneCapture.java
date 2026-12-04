@@ -205,7 +205,7 @@ public final class SceneCapture {
         return point == null ? null : List.of(point.x, point.y, point.z);
     }
 
-    private static Field field(Class<?> owner, String name) {
+    static Field field(Class<?> owner, String name) {
         try {
             Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
@@ -216,7 +216,7 @@ public final class SceneCapture {
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> T value(Field field, Object owner) {
+    static <T> T value(Field field, Object owner) {
         try {
             return (T) field.get(owner);
         } catch (IllegalAccessException error) {

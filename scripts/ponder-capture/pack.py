@@ -14,13 +14,27 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW_STRIDE = 28
-PACKED_STRIDE = 22
+PACKED_STRIDE = 25
 NO_REFERENCE = 0xffffffff
-UV_SCALE = 65536
+UV_SCALE = 1048576
 VERTEX_LIMIT = 24 * 1024 * 1024
+FIRST_VERTEX_LIMIT = 8 * 1024 * 1024
 
 
-def pack_scene(source, target, scene, materials):
+def animation_masks(source, animations):
+    masks = {}
+    for name, sheet in animations.items():
+        with (source / 'textures' / name).open('rb') as png:
+            width, height = struct.unpack('>II', png.read(24)[16:])
+        mask = np.zeros((height, width), dtype=bool)
+        for sprite in sheet['sprites']:
+            x, y = sprite['x'], sprite['y']
+            mask[y:y + sprite['height'], x:x + sprite['width']] = True
+        masks[name] = mask
+    return masks
+
+
+def pack_scene(source, target, scene, materials, masks):
     original = gzip.decompress((source / scene['file']).read_bytes())
     magic, version, count, frames = struct.unpack_from('>4sIII', original)
     if (magic, version, count, frames) != (b'PCAP', 1, scene['meshCount'], scene['duration'] + 1):
@@ -35,10 +49,13 @@ def pack_scene(source, target, scene, materials):
             raise ValueError(f"Invalid mesh {mesh} in {scene['file']}")
         vertices = np.frombuffer(original, dtype=np.uint8, count=size, offset=cursor).reshape((-1, RAW_STRIDE))
         floats = vertices[:, :20].copy().view('<f4')
-        if not np.isfinite(floats).all() or np.abs(floats[:, 3:]).max() >= 32768:
+        if not np.isfinite(floats).all() or np.abs(floats[:, 3:]).max() >= 2048:
             raise ValueError(f"Invalid coordinates in mesh {mesh} of {scene['file']}")
         max_coordinate = max(max_coordinate, float(np.abs(floats[:, :3]).max()))
-        raw.append((material, vertices, floats))
+        texture = materials[material].get('texture')
+        mask = masks.get(texture)
+        animated = mask is not None and uses_animation(floats[:, 3:], materials[material]['mode'], mask)
+        raw.append((material, vertices, floats, animated))
         cursor += size
     timeline = []
     for frame in range(frames):
@@ -54,12 +71,12 @@ def pack_scene(source, target, scene, materials):
     if cursor != len(original):
         raise ValueError(f"Unexpected data at the end of {scene['file']}")
 
-    position_scale = min(2048, int(32766 / max(1, max_coordinate)))
+    position_scale = min(32768, int(8388607 / max(1, max_coordinate)))
     if position_scale < 1:
         raise ValueError(f"Scene coordinates exceed the packed range in {scene['file']}")
-    if len(original) <= VERTEX_LIMIT:
+    if len(original) <= FIRST_VERTEX_LIMIT:
         size = write_chunk(target / scene['file'], raw, timeline, position_scale)
-        return {**scene, 'bytes': size}
+        return {**scene, 'bytes': size, **texture_dependencies(raw, materials)}
 
     chunks = []
     for start, end, ids in chunk_ranges(timeline, raw):
@@ -68,10 +85,32 @@ def pack_scene(source, target, scene, materials):
         remap[ids] = np.arange(len(ids), dtype=np.uint32)
         local = [(pitch, yaw, remap[draws]) for pitch, yaw, draws in timeline[start:end]]
         filename = scene['file'].replace('.pcap.gz', f'~{start}.pcap.gz')
-        size = write_chunk(target / filename, [raw[i] for i in ids], local, position_scale)
+        meshes = [raw[i] for i in ids]
+        size = write_chunk(target / filename, meshes, local, position_scale)
         chunks.append({'start': start, 'end': end - 1, 'file': filename, 'bytes': size,
-                       'meshCount': len(ids), 'duration': end - start - 1})
+                       'meshCount': len(ids), 'duration': end - start - 1,
+                       **texture_dependencies(meshes, materials)})
     return {**scene, 'chunks': chunks, 'bytes': sum(chunk['bytes'] for chunk in chunks)}
+
+
+def uses_animation(uv, mode, mask):
+    if mode == 'QUADS' and len(uv) % 4 == 0:
+        # Opposite corners identify the sprite without sampling on an atlas boundary.
+        uv = (uv[::4] + uv[2::4]) * .5
+    height, width = mask.shape
+    coordinates = (np.clip(uv, 0, 1) * [width, height]).astype(np.intp)
+    return bool(mask[np.minimum(coordinates[:, 1], height - 1), np.minimum(coordinates[:, 0], width - 1)].any())
+
+
+def texture_dependencies(meshes, materials):
+    textures, animations = set(), set()
+    for material, _, _, animated in meshes:
+        name = materials[material].get('texture')
+        if name:
+            textures.add(name)
+        if animated:
+            animations.add(name)
+    return {'textures': sorted(textures), 'animations': sorted(animations)}
 
 
 def chunk_ranges(timeline, raw):
@@ -79,12 +118,14 @@ def chunk_ranges(timeline, raw):
     start = 0
     seen = set()
     geometry_size = 0
+    limit = FIRST_VERTEX_LIMIT
     for tick, (_, _, draws) in enumerate(timeline):
         used = set(map(int, draws))
         additions = sum(raw[index][1].nbytes for index in used - seen)
-        if seen and geometry_size + additions > VERTEX_LIMIT:
+        if seen and geometry_size + additions > limit:
             yield start, tick, seen
             start, seen, geometry_size = tick, set(), 0
+            limit = VERTEX_LIMIT
             additions = sum(raw[index][1].nbytes for index in used)
         seen.update(used)
         geometry_size += additions
@@ -95,9 +136,10 @@ def write_chunk(destination, meshes, timeline, position_scale):
     latest_size, latest_uv = {}, {}
     quantized = []
     with destination.open('wb') as file, gzip.GzipFile(filename='', mode='wb', fileobj=file, compresslevel=6, mtime=0) as stream:
-        stream.write(struct.pack('>4sIIII', b'PCAP', 2, len(meshes), len(timeline), position_scale))
-        for mesh, (material, vertices, floats) in enumerate(meshes):
-            position = np.rint(floats[:, :3] * position_scale).astype('<i2').view(np.uint8)
+        stream.write(struct.pack('>4sIIII', b'PCAP', 3, len(meshes), len(timeline), position_scale))
+        for mesh, (material, vertices, floats, _) in enumerate(meshes):
+            position = np.rint(floats[:, :3] * position_scale).astype('<i4')
+            position = position.view(np.uint8).reshape((-1, 3, 4))[:, :, :3].reshape((-1, 9))
             uv = np.rint(floats[:, 3:] * UV_SCALE).astype('<i4').view(np.uint8)
             packed = np.concatenate((position, uv, vertices[:, 20:]), axis=1)
             key = material, len(vertices)
@@ -164,8 +206,9 @@ def main():
     shutil.copytree(args.source / 'textures', args.out / 'textures', dirs_exist_ok=True)
     index = dict(original, scenes={})
     by_file = {}
+    masks = animation_masks(args.source, original.get('animations', {}))
     with ProcessPoolExecutor(max_workers=3) as workers:
-        jobs = [(scene, workers.submit(pack_scene, args.source, args.out, scene, original['materials']))
+        jobs = [(scene, workers.submit(pack_scene, args.source, args.out, scene, original['materials'], masks))
                 for scene in original['scenes']]
         for scene, job in jobs:
             by_file[scene['file']] = job.result()

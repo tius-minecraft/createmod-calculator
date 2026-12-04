@@ -2,6 +2,7 @@ package pondercapture;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.ResourceLocation;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import org.lwjgl.opengl.GL11;
@@ -30,6 +31,7 @@ final class CaptureTextures {
     private final Path output;
     private final Map<RenderType, Integer> types = new IdentityHashMap<>();
     private final Map<Integer, String> images = new HashMap<>();
+    private final Map<String, AtlasAnimations.Sheet> animations = new HashMap<>();
     private final Map<Material, Integer> materialIds = new HashMap<>();
     private final List<Material> materials = new ArrayList<>();
 
@@ -43,6 +45,10 @@ final class CaptureTextures {
         return materials;
     }
 
+    Map<String, AtlasAnimations.Sheet> animations() {
+        return animations;
+    }
+
     int material(RenderType type) {
         return types.computeIfAbsent(type, this::register);
     }
@@ -50,8 +56,20 @@ final class CaptureTextures {
     private int register(RenderType type) {
         String description = type.toString();
         ResourceLocation location = texture(type);
-        String texture = location == null ? null : images.computeIfAbsent(
-            minecraft.getTextureManager().getTexture(location).getId(), this::dump);
+        String texture = null;
+        if (location != null) {
+            var source = minecraft.getTextureManager().getTexture(location);
+            texture = images.computeIfAbsent(source.getId(), this::dump);
+            if (texture != null && source instanceof TextureAtlas atlas) {
+                animations.computeIfAbsent(texture, name -> {
+                    try {
+                        return AtlasAnimations.export(atlas, output, name);
+                    } catch (IOException error) {
+                        throw new UncheckedIOException(error);
+                    }
+                });
+            }
+        }
         boolean translucent = description.contains("translucent_transparency") || description.contains("additive_transparency")
             || description.contains("lightning_transparency") || description.contains("glint_transparency");
         return intern(new Material(texture, location == null ? null : location.toString(), type.mode().name(),
