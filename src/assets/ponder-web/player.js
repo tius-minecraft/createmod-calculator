@@ -1,13 +1,15 @@
-import { installNavigation } from './navigation.js?v=5';
+import { installNavigation } from './navigation.js?v=6';
 import { Renderer } from './renderer.js?v=5';
 import { add, chapters, clamp, sample, seconds } from './scene.js?v=5';
 import { sampleMotion } from './motion.js?v=5';
+import { CaptureRenderer, captureChunkAt, loadCapture, loadCaptureCatalog } from './capture-player.js?v=6';
 
 const byId = id => document.getElementById(id);
 const viewport = byId('viewport'), toggle = byId('toggle');
 const seek = byId('seek'), time = byId('time'), resetView = byId('reset-camera');
 const overlay = byId('effects'), pen = overlay.getContext('2d');
 const inspector = byId('inspect-blocks'), inspection = byId('inspect-result');
+const playback = byId('playback-mode'), captureCanvas = byId('capture-world');
 const callouts = new Map();
 const colors = { WHITE: '#fffbdc', RED: '#ff9fa4', GREEN: '#b8d78a', BLUE: '#a5b0d7',
   FAST: '#ffaaed', MEDIUM: '#8ec2ff', SLOW: '#a8ff9d', INPUT: '#83c8f2', OUTPUT: '#f5ba6a', BLACK: '#140e18' };
@@ -16,6 +18,9 @@ const prefersStill = matchMedia('(prefers-reduced-motion: reduce)');
 
 let renderer, animationRequest, previewRequest, motionRequest, motionModels, itemAtlas;
 let scene, previewFrame, component, catalog, navigation, activation = 0;
+let captureCatalog, captureRenderer, captureRequest, captureScene, activeMetadata, captureChunk, requestedChunk;
+const captureStatus = 'Recorded from Create · 20 frames per second';
+let preferredPlayback = new URLSearchParams(location.search).get('playback') === 'recording' ? 'recording' : 'adapter';
 let controls = [], tick = 0, yawOffset = 0, playing = false, drawId = 0, previousTime = 0;
 let drag;
 
@@ -35,9 +40,13 @@ async function json(path) {
 }
 
 export async function start() {
-  const index = await json('./catalog.json');
+  const [index, recordings] = await Promise.all([
+    json('./catalog.json'),
+    playback ? loadCaptureCatalog().catch(() => null) : null
+  ]);
   if (!index.components.length) throw new Error('The Ponder catalog is empty.');
   catalog = index;
+  captureCatalog = recordings;
   image(index.iconAtlas.image).then(texture => { itemAtlas = texture; requestDraw(); }).catch(() => {});
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(requestDraw).observe(viewport);
   else window.addEventListener('resize', requestDraw);
@@ -80,13 +89,18 @@ function loadMotion(file) {
   return Promise.all([motionRequest, json('./motion/' + file)]);
 }
 
-async function selectScene(meta, item, startAt) {
+async function selectScene(meta, item, startAt, previousYaw = 0) {
   const request = ++activation;
+  captureRequest?.abort();
+  requestedChunk = undefined;
+  captureChunk = undefined;
   pause();
   scene = undefined;
   renderer = undefined;
   motionModels = undefined;
   previewFrame = undefined;
+  captureScene = undefined;
+  activeMetadata = meta;
   component = item;
   yawOffset = 0;
   setInspecting(false);
@@ -95,12 +109,19 @@ async function selectScene(meta, item, startAt) {
   callouts.clear();
   pen?.clearRect(0, 0, overlay.width, overlay.height);
   inspector.disabled = true;
+  inspector.parentElement.hidden = false;
   byId('transport').hidden = true;
   byId('timeline-chapters').hidden = true;
   byId('preview-notes').hidden = !meta.notes.length;
   byId('world').hidden = true;
   byId('motion-world').hidden = true;
   byId('preview-world').hidden = true;
+  if (captureCanvas) captureCanvas.hidden = true;
+  const recorded = captureCatalog?.scenes.get(meta.id);
+  if (playback) {
+    byId('playback-choice').hidden = !recorded;
+    playback.value = recorded ? preferredPlayback : 'adapter';
+  }
   byId('scene-mode').textContent = meta.animated ? 'Loading animation…' : 'Loading schematic preview…';
   document.title = meta.title + ' · Ponder';
   byId('notes').replaceChildren(...meta.notes.map(note => {
@@ -108,7 +129,8 @@ async function selectScene(meta, item, startAt) {
     entry.textContent = note;
     return entry;
   }));
-  if (!meta.animated) {
+  const useRecording = recorded && preferredPlayback === 'recording';
+  if (!meta.animated && !useRecording) {
     try {
       const pack = await loadPreviews();
       if (request !== activation) return;
@@ -133,7 +155,19 @@ async function selectScene(meta, item, startAt) {
     return;
   }
   try {
-    if (meta.motion) {
+    if (useRecording) {
+      captureRequest = new AbortController();
+      const chunk = captureChunkAt(recorded, clamp(startAt ?? (prefersStill.matches ? 15 : 0), 0, recorded.duration));
+      const capture = await loadCapture(captureCatalog, chunk, captureRequest.signal);
+      if (request !== activation) return;
+      captureRenderer ??= new CaptureRenderer(captureCanvas);
+      captureRenderer.load(capture, captureCatalog.materials);
+      captureChunk = chunk;
+      captureScene = recorded;
+      scene = { ...recorded, id: meta.id, actions: recorded.captions.filter(entry => entry.label.kind === 'text')
+        .map(entry => ({ op: 'text', tick: Math.max(0, entry.start - 6), text: entry.label.text })) };
+      renderer = captureRenderer;
+    } else if (meta.motion) {
       const [pack, timeline] = await loadMotion(meta.motion.file);
       if (request !== activation) return;
       scene = timeline;
@@ -150,16 +184,17 @@ async function selectScene(meta, item, startAt) {
     if (request === activation) sceneError(error);
     return;
   }
-  inspector.disabled = false;
+  inspector.disabled = Boolean(captureScene);
+  inspector.parentElement.hidden = Boolean(captureScene);
   byId('transport').hidden = false;
   byId('timeline-chapters').hidden = false;
   byId('preview-notes').hidden = true;
-  byId(meta.motion ? 'motion-world' : 'world').hidden = false;
-  byId('scene-mode').textContent = meta.motion?.limitations.length
-    ? 'Interactive animation · some in-game effects or models differ' : 'Interactive animation';
+  byId(captureScene ? 'capture-world' : meta.motion ? 'motion-world' : 'world').hidden = false;
+  byId('scene-mode').textContent = captureScene ? captureStatus
+    : meta.motion?.limitations.length ? 'Interactive animation · some in-game effects or models differ' : 'Interactive animation';
   document.title = scene.title + ' · Ponder';
-  yawOffset = 0;
-  resetView.hidden = true;
+  yawOffset = previousYaw;
+  resetView.hidden = Math.abs(yawOffset) < .1;
   seek.max = scene.duration;
   const markers = byId('markers'), list = byId('chapters');
   markers.replaceChildren();
@@ -197,7 +232,7 @@ function sceneError(error) {
   previewFrame = undefined;
   renderer = undefined;
   byId('scene-mode').textContent = error.message === 'Ponder needs WebGL.'
-    ? 'WebGL is unavailable on this device.' : 'Could not load this scene. Choose it again to retry.';
+    ? 'WebGL is unavailable on this device.' : error.message;
   console.error('Ponder scene could not load', error);
 }
 
@@ -205,6 +240,7 @@ function jump(value, share = false) {
   tick = clamp(value, 0, scene.duration);
   if (share) {
     const parameters = new URLSearchParams({ component, scene: scene.id, tick: String(Math.floor(tick)) });
+    if (captureScene) parameters.set('playback', 'recording');
     history.replaceState(null, '', '?' + parameters);
   }
   requestDraw();
@@ -229,6 +265,28 @@ function requestDraw() {
   if (!drawId && renderer && scene) drawId = requestAnimationFrame(draw);
 }
 
+function requestCaptureChunk(chunk) {
+  if (requestedChunk === chunk) return;
+  captureRequest?.abort();
+  captureRequest = new AbortController();
+  const { signal } = captureRequest;
+  requestedChunk = chunk;
+  byId('scene-mode').textContent = 'Loading recorded frames…';
+  loadCapture(captureCatalog, chunk, signal).then(clip => {
+    if (signal.aborted) return;
+    captureRenderer.load(clip, captureCatalog.materials);
+    captureChunk = chunk;
+    byId('scene-mode').textContent = captureStatus;
+    requestDraw();
+  }).catch(error => {
+    if (signal.aborted) return;
+    pause();
+    byId('scene-mode').textContent = error.message;
+  }).finally(() => {
+    if (!signal.aborted) requestedChunk = undefined;
+  });
+}
+
 function draw(now) {
   drawId = 0;
   if (!scene) return;
@@ -239,12 +297,28 @@ function draw(now) {
   if (playing && previousTime) tick = Math.min(tick + Math.min(now - previousTime, 100) / 50, scene.duration);
   if (playing && tick >= scene.duration) pause();
   previousTime = playing ? now : 0;
-  const frame = motionModels ? sampleMotion(scene, tick, motionModels) : sample(scene, tick);
-  renderer.draw(scene, frame, tick, yawOffset);
-  annotate(frame);
   seek.value = Math.floor(tick);
   seek.setAttribute('aria-valuetext', precision(Math.floor(tick)));
   time.value = precision(Math.floor(tick)) + ' / ' + precision(scene.duration);
+  if (captureScene) {
+    const chunk = captureChunkAt(captureScene, Math.floor(tick));
+    if (chunk !== captureChunk) {
+      previousTime = 0;
+      requestCaptureChunk(chunk);
+      return;
+    }
+    if (requestedChunk && requestedChunk !== chunk) {
+      captureRequest.abort();
+      requestedChunk = undefined;
+      byId('scene-mode').textContent = captureStatus;
+    }
+  }
+  const frame = captureScene ? { effects: [], texts: captureScene.captions
+    .filter(entry => entry.start <= tick && tick < entry.end + 1)
+    .map(entry => ({ ...entry.label, tick: entry.start, fade: 1 })) }
+    : motionModels ? sampleMotion(scene, tick, motionModels) : sample(scene, tick);
+  renderer.draw(scene, frame, tick - (captureChunk?.start ?? 0), yawOffset);
+  annotate(frame);
   const active = controls.findLast(chapter => chapter.tick <= tick);
   for (const { marker, button, tick: chapterTick } of controls) {
     for (const element of [marker, button]) element.setAttribute('aria-current', String(active?.tick === chapterTick));
@@ -286,11 +360,12 @@ function annotate(frame) {
       byId('callouts').append(box);
       callouts.set(key, box);
     }
-    const [x, y] = renderer.project(text.point);
+    const [x, y] = text.point ? renderer.project(text.point) : [width * .5, height * .32];
     const left = clamp(text.near ? x + width * .09 : width * .72, 10, width - box.offsetWidth - 12);
     const top = clamp(y - box.offsetHeight * .42, 9, height - box.offsetHeight - 12);
     box.style.transform = `translate(${left}px, ${top}px)`;
     box.style.opacity = text.fade;
+    if (!text.point) continue;
     pen.globalAlpha = text.fade;
     pen.strokeStyle = colors[text.color] ?? colors.WHITE;
     pen.lineWidth = 1;
@@ -401,6 +476,13 @@ function inspectAt(event) {
 }
 
 inspector.addEventListener('click', () => setInspecting(inspector.getAttribute('aria-pressed') !== 'true'));
+playback?.addEventListener('change', async () => {
+  if (!activeMetadata) return;
+  preferredPlayback = playback.value;
+  const expected = activation + 1;
+  await selectScene(activeMetadata, component, tick, yawOffset);
+  if (scene && expected === activation) jump(tick, true);
+});
 toggle.addEventListener('click', () => playing ? pause() : play());
 byId('restart').addEventListener('click', () => { jump(0, true); play(); });
 seek.addEventListener('input', () => { pause(); jump(Number(seek.value), true); });

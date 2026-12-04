@@ -101,6 +101,7 @@ export function installNavigation(catalog, activate) {
     }));
     if (writeUrl) {
       const parameters = new URLSearchParams({ component: component.id, scene: selected.id });
+      if (new URLSearchParams(location.search).get('playback') === 'recording') parameters.set('playback', 'recording');
       history.replaceState(null, '', '?' + parameters);
     }
     activate(selected, component.id, initialTick);
