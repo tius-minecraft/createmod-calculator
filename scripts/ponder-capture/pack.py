@@ -190,21 +190,64 @@ def match(catalog, recordings):
     return matched, missing
 
 
+def registered_library(original, sprites):
+    """Build a library directly from the IDs, names and categories in Ponder's registry."""
+    by_id = defaultdict(list)
+    for scene in original['scenes']:
+        by_id[scene['id']].append(scene)
+    recordings = {}
+    scenes = []
+    components = {}
+    for scene in original['scenes']:
+        location = scene['id']
+        identifier = location if len(by_id[location]) == 1 else f"{location}@{scene['schematic']}"
+        recordings[identifier] = scene
+        scenes.append({
+            'id': identifier, 'title': scene['title'], 'namespace': location.split(':', 1)[0],
+            'related': scene.get('related', []),
+        })
+        for item in scene['components']:
+            component = components.setdefault(item, {
+                'id': item, 'name': original['components'][item], 'sprite': sprites.get(item), 'scenes': [],
+            })
+            component['scenes'].append(identifier)
+    categories = [{**tag, 'sprite': sprites.get(tag['icon'])} for tag in original['categories']]
+    return recordings, {'scenes': scenes, 'components': list(components.values()), 'categories': categories}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='Directory written by export.py')
     parser.add_argument('--catalog', type=Path, default=ROOT / 'src/assets/ponder-web/catalog.json')
-    parser.add_argument('--out', type=Path, default=ROOT / 'src/assets/ponder-web/capture')
+    parser.add_argument('--out', type=Path)
     parser.add_argument('--partial', action='store_true', help='Allow scenes absent from the current recording')
+    parser.add_argument('--registered', action='store_true', help='Build a new library from the native registration metadata')
     args = parser.parse_args()
+    capture = ROOT / 'src/assets/ponder-web/capture'
+    args.out = args.out or (capture / 'extras' if args.registered else capture)
     original = json.loads((args.source / 'index.json').read_bytes())
+    # Resolve the same resource strings when repacking recordings made before the farm language was bundled.
+    language_file = Path(__file__).parent / 'resources/assets/farm_capture/lang/en_us.json'
+    language = json.loads(language_file.read_bytes())
+    for scene in original['scenes']:
+        scene['title'] = language.get(scene['title'], scene['title'])
+        for caption in scene['captions']:
+            label = caption['label']
+            label['text'] = language.get(label['text'], label['text'])
     catalog = json.loads(args.catalog.read_bytes())
-    matched, missing = match(catalog, original['scenes'])
+    if args.registered:
+        matched, library = registered_library(original, catalog['itemSprites'])
+        missing = []
+    else:
+        matched, missing = match(catalog, original['scenes'])
     if not args.partial and (missing or original['errors']):
         raise SystemExit(f"Incomplete recording. Missing {missing}. Capture errors: {original['errors']}.")
     args.out.mkdir(parents=True, exist_ok=True)
     shutil.copytree(args.source / 'textures', args.out / 'textures', dirs_exist_ok=True)
-    index = dict(original, scenes={})
+    index = {key: value for key, value in original.items() if key not in ('components', 'categories', 'scenes')}
+    index['scenes'] = {}
+    if args.registered:
+        index['library'] = library
     by_file = {}
     masks = animation_masks(args.source, original.get('animations', {}))
     with ProcessPoolExecutor(max_workers=3) as workers:
@@ -217,7 +260,7 @@ def main():
     mapped_files = {scene['file'] for scene in matched.values()}
     index['otherScenes'] = [scene for name, scene in by_file.items() if name not in mapped_files]
     (args.out / 'index.json').write_text(json.dumps(index, ensure_ascii=False, separators=(',', ':')) + '\n')
-    print(f"Packed {len(by_file)} recordings, {len(matched)} matched to the comparison catalog.")
+    print(f"Packed {len(by_file)} recordings, {len(matched)} indexed in the viewer.")
     if missing:
         print(f'Missing {len(missing)} comparison scenes: {", ".join(missing)}')
 

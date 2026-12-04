@@ -13,6 +13,8 @@ import { ALL_GENERATORS, GENERATOR_ADDONS, generatorRoute, type GeneratorId } fr
 import { automaticRecipe, buildPlan, Plan, PlanStage, PlannerSettings, Goal } from './production-plan';
 import { readPlannerSettings, savePlannerSettings } from './planner-settings';
 import { PlanGraphComponent } from './plan-graph.component';
+import { PonderDisclosureComponent } from '../create/ponder-disclosure.component';
+import { stagePonder } from '../create/ponder-tabs';
 import { DEFAULT_BOTTOMLESS_THRESHOLD, generatorCollection, resourceSourceId } from '../create/resource-sources';
 import { ItemIconComponent, loadItemAtlas, type ItemAtlas } from './item-icon.component';
 
@@ -45,7 +47,7 @@ const EXAMPLES: PlanExample[] = [
 
 @Component({
   standalone: true,
-  imports: [FormsModule, DecimalPipe, PercentPipe, RouterLink, FuelPickerComponent, ItemIconComponent, PlanGraphComponent],
+  imports: [FormsModule, DecimalPipe, PercentPipe, RouterLink, FuelPickerComponent, ItemIconComponent, PlanGraphComponent, PonderDisclosureComponent],
   templateUrl: './planner.component.html',
 })
 export class PlannerComponent implements OnInit {
@@ -54,6 +56,7 @@ export class PlannerComponent implements OnInit {
   readonly unit = materialUnit;
   readonly Infinity = Number.POSITIVE_INFINITY;
   readonly machines = MACHINES;
+  readonly stagePonder = stagePonder;
   readonly machineIcons = MACHINE_ICONS;
   readonly iconPath = iconPath;
   private readonly addons = inject(Addons);

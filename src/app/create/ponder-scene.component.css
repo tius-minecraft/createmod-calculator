@@ -8,13 +8,6 @@
   background: #1b171c;
 }
 
-video {
-  display: block;
-  width: 100%;
-  aspect-ratio: 25 / 17;
-  background: #1b171c;
-}
-
 figcaption {
   display: grid;
   gap: 4px;
@@ -22,7 +15,6 @@ figcaption {
   padding: 9px 10px 11px;
 }
 
-figcaption strong { font-size: 13px; }
 .ponder-controls { display: flex; gap: 8px; flex-wrap: wrap; padding: 9px; }
 .ponder-controls .tool-button[aria-pressed="true"] {
   background: #332633;

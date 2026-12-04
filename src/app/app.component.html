@@ -14,6 +14,11 @@
       <img class="background-img" [src]="tab.iconPath" alt="">
     }
     <router-outlet />
+    @for (tab of [calculator]; track tab.id) {
+      @if (tabPonders[tab.id]; as ponder) {
+        <app-ponder-disclosure class="tool-panel machine-ponder" [selection]="ponder" [title]="tab.name" />
+      }
+    }
   </div>
 </div>
 <a class="repolink" href="https://github.com/erykczy/createmod-calculator" target="_blank" rel="noopener">

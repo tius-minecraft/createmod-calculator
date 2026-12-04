@@ -30,6 +30,7 @@ SOURCE = Path(__file__).resolve().parent
 
 
 def build(args):
+    shared = SOURCE.parent / 'ponder-capture'
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         classes = directory / 'classes'
@@ -44,13 +45,16 @@ def build(args):
                     dependencies.insert(2, dependency)
         classpath = ':'.join(str(path.resolve()) for path in dependencies)
         subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '-proc:none',
-                        '-classpath', classpath, '-d', str(classes), str(SOURCE / 'CaptureMod.java')], check=True)
+                        '-classpath', classpath, '-d', str(classes), str(SOURCE / 'CaptureMod.java'),
+                        str(shared / 'java/pondercapture/FarmStoryboards.java')], check=True)
         args.jar.parent.mkdir(parents=True, exist_ok=True)
         with ZipFile(args.jar, 'w', ZIP_DEFLATED) as archive:
             for path in classes.rglob('*.class'):
                 archive.write(path, path.relative_to(classes))
             archive.write(SOURCE / 'neoforge.mods.toml', 'META-INF/neoforge.mods.toml')
             archive.write(SOURCE / 'generator.nbt', 'assets/farm_capture/ponder/generator.nbt')
+            language = Path('assets/farm_capture/lang/en_us.json')
+            archive.write(shared / 'resources' / language, language.as_posix())
 
 
 def open_scene(game, scene):

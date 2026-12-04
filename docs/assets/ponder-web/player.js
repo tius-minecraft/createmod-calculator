@@ -1,6 +1,7 @@
-import { installNavigation } from './navigation.js?v=7';
-import { chapters, clamp, seconds } from './scene.js?v=7';
-import { CaptureRenderer, captureChunkAt, loadCapture, loadCaptureCatalog } from './capture-player.js?v=7';
+import { installNavigation, sceneUrl } from './navigation.js?v=8';
+import { chapters, clamp, seconds } from './scene.js?v=8';
+import { CaptureRenderer, captureChunkAt, loadCapture } from './capture-player.js?v=8';
+import { loadLibrary } from './library.js?v=8';
 
 const byId = id => document.getElementById(id);
 const viewport = byId('viewport'), toggle = byId('toggle');
@@ -13,30 +14,25 @@ const colors = { WHITE: '#fffbdc', RED: '#ff9fa4', GREEN: '#b8d78a', BLUE: '#a5b
 const precision = tick => seconds(tick) + '.' + String(Math.round(tick % 20 * 5)).padStart(2, '0');
 const prefersStill = matchMedia('(prefers-reduced-motion: reduce)');
 
-let renderer, scene, component, catalog, captureCatalog;
+let renderer, scene, component, catalog, sources, captureCatalog;
 let captureRequest, captureChunk, requestedChunk, activation = 0;
 const captureStatus = 'Recorded from Create · 20 frames per second';
 let controls = [], tick = 0, yawOffset = 0, playing = false, drawId = 0, previousTime = 0;
 let drag;
 
 export async function start() {
-  const [index, recordings] = await Promise.all([
-    fetch('./catalog.json?v=7').then(response => {
-      if (!response.ok) throw new Error('Ponder catalog could not be loaded.');
-      return response.json();
-    }),
-    loadCaptureCatalog(),
-  ]);
-  if (!index.components.length || !recordings) throw new Error('The Ponder catalog is unavailable.');
-  catalog = index;
-  captureCatalog = recordings;
+  const library = await loadLibrary();
+  catalog = library.catalog;
+  sources = library.sources;
+  document.body.classList.toggle('embedded', library.embedded);
+  document.body.classList.toggle('single-component', catalog.components.length === 1);
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(requestDraw).observe(viewport);
   else window.addEventListener('resize', requestDraw);
   viewport.addEventListener('keydown', keyboard);
   byId('library').hidden = false;
   byId('player').hidden = false;
   try {
-    installNavigation(index, selectScene);
+    installNavigation(catalog, selectScene);
   } catch (error) {
     byId('library').hidden = true;
     byId('player').hidden = true;
@@ -63,11 +59,14 @@ async function selectScene(meta, item, startAt) {
   captureCanvas.hidden = true;
   byId('scene-mode').textContent = 'Loading recorded frames…';
   document.title = meta.title + ' · Ponder';
-  const recorded = captureCatalog.scenes.get(meta.id);
+  captureCatalog = sources.get(meta.id);
+  const recorded = captureCatalog?.scenes.get(meta.id);
+  const preview = prefersStill.matches || document.body.classList.contains('embedded');
+  const initialTick = startAt ?? (preview ? 15 : 0);
   try {
     if (!recorded) throw new Error('This storyboard has no recording.');
     captureRequest = new AbortController();
-    const chunk = captureChunkAt(recorded, clamp(startAt ?? (prefersStill.matches ? 15 : 0), 0, recorded.duration));
+    const chunk = captureChunkAt(recorded, clamp(initialTick, 0, recorded.duration));
     const capture = await loadCapture(captureCatalog, chunk, captureRequest.signal);
     if (request !== activation) return;
     renderer ??= new CaptureRenderer(captureCanvas);
@@ -112,8 +111,8 @@ async function selectScene(meta, item, startAt) {
     list.append(li);
     return { tick: chapter.tick, marker, button };
   });
-  jump(startAt ?? (prefersStill.matches ? 15 : 0));
-  if (startAt === undefined && !prefersStill.matches) play();
+  jump(initialTick);
+  if (startAt === undefined && !preview) play();
 }
 
 function sceneError(error) {
@@ -126,8 +125,7 @@ function sceneError(error) {
 function jump(value, share = false) {
   tick = clamp(value, 0, scene.duration);
   if (share) {
-    const parameters = new URLSearchParams({ component, scene: scene.id, tick: String(Math.floor(tick)) });
-    history.replaceState(null, '', '?' + parameters);
+    history.replaceState(null, '', sceneUrl(component, scene.id, Math.floor(tick)));
   }
   requestDraw();
 }

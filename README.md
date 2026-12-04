@@ -26,7 +26,7 @@ The recipe catalog covers base Create and regular Minecraft crafting, cooking, a
 
 ## Farms and block generators
 
-Open **Farms** to browse crops, trees and the four block generators. Each source has equipment icons, production rates and an in-game Ponder recording with playback and seeking. The caption identifies the crop or example in the recording.
+Open **Farms** to browse crops, trees and the four base block generators. Enabling Create Aeronautics adds the Calcite generator. Each source includes equipment icons, production rates and an interactive Ponder with playback, seeking and camera rotation. The caption identifies the crop or example in the recording.
 
 The planner automatically adds these sources for their main products when a target or recipe needs them. Use the stage recipe selector to choose an external supply or another producer. Farm output estimates are per mature harvest after replanting reserves. Tree plans include planting items for the Deployer. Set your farm's interval, yield and installed plots in **Farms**. The planner uses those values and leaves farm contraption blocks and power to the build layout. [Mechanical Harvester](https://github.com/Creators-of-Create/Create/wiki/Mechanical-Harvester) · [Mechanical Saw](https://github.com/Creators-of-Create/Create/wiki/Mechanical-Saw).
 
@@ -80,13 +80,13 @@ Engine output, throttle and the standard turbocharger multiplier follow the 1.3.
 
 ### Ponder recordings
 
-The recordings were rendered in Minecraft 1.21.1 with Create 6.0.10 and Ponder 1.0.82 on NeoForge. Wheat, tree cutting, Deployer placement and drilling use the mod's existing storyboards. The other recorded crop scenes adapt the Harvester schematic to their own crops. The four block generator scenes use the same Ponder API with dedicated layouts. The website plays local MP4 files with still frames as previews. The capture mod and FFmpeg commands are in `scripts/ponder`. Use `python3 scripts/ponder/capture.py build --help` with the mapped NeoForge client and Create JAR. Start that client with the capture mod in a local world on a private 1280 × 800 X11 display. The `record` subcommand writes videos and preview frames into `src/assets/ponder`. [Create storyboards](https://github.com/Creators-of-Create/Create/tree/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/scenes) · [Ponder source](https://github.com/Creators-of-Create/Ponder).
+Wheat, tree cutting, Deployer placement and drilling use Create's original storyboards. Five additional crop scenes adapt the Harvester schematic to their own crops. Five block generator scenes use dedicated layouts and the same Ponder API. They use the same interactive viewer as the calculator tabs. [Create storyboards](https://github.com/Creators-of-Create/Create/tree/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/scenes) · [Ponder source](https://github.com/Creators-of-Create/Ponder).
 
 ### Browser Ponder viewer
 
-The Ponder tab embeds `assets/ponder-web/viewer-v7.html`. Existing viewer links retain their block, scene and timestamp. The library follows the in-game categories and registration order. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
+**Guides → Ponder** embeds `assets/ponder-web/viewer-v8.html`. Existing viewer links retain their block, scene and timestamp. Enable an add-on to see its storyboards and categories in the library. Open the **Ponder** section on a calculator or a production stage to see relevant scenes in place. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
 
-The website plays all 169 Create 6.0.10 storyboards from geometry submitted by the original Ponder runtime. Recordings include one frame per game tick, animated texture frames with their original timing, native chapter markers, and text and control overlays. The browser replays them with WebGL. Large recordings are split into ranges so the viewer can request the geometry for the current part alongside its textures.
+The website plays all 169 Create 6.0.10 storyboards, 54 from the Aeronautics bundle, 14 from Crafts & Additions and 10 from Diesel Generators. Recordings include one frame per game tick, animated texture frames, camera changes, chapter markers, and text and control overlays. The browser replays the captured geometry with WebGL. Large recordings load in ranges alongside their textures.
 
 #### Legacy adapter
 
@@ -103,13 +103,27 @@ The six original Shaft and Cogwheel demos use `Recorder.java`. The remaining leg
 
 #### Regenerating recordings
 
-To regenerate the recordings on Linux, use a local Minecraft 1.21.1 installation with NeoForge 21.1.219, Java 21 and Xvfb. The exporter uses a disposable flat world on the virtual display. It loads the supplied mod JARs, discovers entries in the Ponder registry, and records the original renderers. To include other mods, pass each add-on and its dependencies with additional `--mod` arguments. `pack.py` uses NumPy to validate the frame data and match recordings to the browser catalog. Add-on recordings can be matched against a catalog exported with the add-on manifest.
+To regenerate the recordings on Linux, use a local Minecraft 1.21.1 installation with NeoForge 21.1.248, Java 21 and Xvfb. The exporter uses a disposable flat world on the virtual display. It loads the supplied mod JARs, discovers entries in the Ponder registry, and records the original renderers. `pack.py` uses NumPy to validate the frame data.
 
 ```sh
 python3 scripts/ponder-capture/export.py \
   --installation /path/to/minecraft --mod /path/to/create-6.0.10.jar \
   --out /tmp/create-recordings
 python3 scripts/ponder-capture/pack.py /tmp/create-recordings
+```
+
+For the add-on and Farm library, pass the released add-on JARs and Sable alongside Create. The registry supplies the scene, block and category names. `--namespace` selects registrations, including original Craft & Additions scenes registered for Create blocks.
+
+```sh
+python3 scripts/ponder-capture/export.py \
+  --installation /path/to/minecraft --mod /path/to/create-6.0.10.jar \
+  --mod /path/to/sable.jar --mod /path/to/aeronautics.jar \
+  --mod /path/to/createaddition.jar --mod /path/to/dieselgenerators.jar \
+  --namespace simulated --namespace offroad --namespace aeronautics \
+  --namespace createaddition --namespace createdieselgenerators --namespace farm_capture \
+  --farms --out /tmp/extra-recordings
+python3 scripts/ponder-capture/pack.py /tmp/extra-recordings --registered \
+  --out src/assets/ponder-web/capture/extras
 ```
 
 Use `--include /path/to/addon-ponder.json` to add storyboard registrations. Source and resource roots are relative to the manifest. Use `namespace:path` for resources from another mod. The adapter shares selection, world, effect and overlay operations across manifests. Custom Java instructions and special models can be implemented in `storyboard.py`, `motion.py` and `renderer.js` and reused by any scene that needs them.

@@ -120,3 +120,9 @@ img.background-img {
 @media (prefers-reduced-motion: reduce) {
   .calculator-title, img.background-img { animation: none; }
 }
+
+.machine-ponder {
+  box-sizing: border-box;
+  width: min(100%, 780px);
+  margin-top: 16px;
+}

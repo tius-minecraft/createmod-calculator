@@ -1,73 +1,77 @@
 import { Component, Input, OnChanges } from '@angular/core';
 import { itemName, type Recipe } from './recipes';
 import { resourceSourceId } from './resource-sources';
+import { PonderFrameComponent, type PonderSelection } from './ponder-frame.component';
 
-interface PonderClip {
-  id: string;
+interface FarmPonder extends PonderSelection {
+  scene: string;
   title: string;
   description: string;
 }
 
-const WHEAT: PonderClip = {
-  id: 'wheat',
+const WHEAT: FarmPonder = {
+  components: ['mechanical_harvester'],
+  scene: 'harvester',
   title: 'Mechanical Harvester',
-  description: 'The original Ponder scene shows a rotating contraption harvesting and replanting wheat.',
+  description: 'This Create scene uses wheat to show harvest and replanting from a rotating contraption.',
 };
-const SAW: PonderClip = {
-  id: 'trees',
+const SAW: FarmPonder = {
+  components: ['mechanical_saw'],
+  scene: 'mechanical_saw/breaker',
   title: 'Sawing trees',
-  description: 'The original Ponder scene shows the Mechanical Saw cutting trees from the base.',
+  description: 'The Mechanical Saw cuts the tree from the base.',
 };
-const DEPLOYER: PonderClip = {
-  id: 'replant',
+const DEPLOYER: FarmPonder = {
+  components: ['deployer'],
+  scene: 'deployer/contraption',
   title: 'Deployer placement',
-  description: 'This original Ponder scene demonstrates placement on a contraption using flowers. Use the same Deployer action with saplings for this farm.',
+  description: 'The Deployer places flowers from a contraption in this scene. Use the same action with saplings for this farm.',
 };
-const DRILL: PonderClip = {
-  id: 'drill',
+const DRILL: FarmPonder = {
+  components: ['mechanical_drill'],
+  scene: 'mechanical_drill/breaker',
   title: 'Mechanical Drill',
-  description: 'The original Ponder scene demonstrates how the drill breaks the block in front of it, using planks as the example.',
+  description: 'The Mechanical Drill breaks the block in front of it. This scene uses planks as the example.',
 };
-const RECORDED_CROPS = new Set(['potato', 'carrot', 'beetroot', 'nether_wart', 'sweet_berries']);
+const CROPS = new Set(['potato', 'carrot', 'beetroot', 'nether_wart', 'sweet_berries']);
 
 @Component({
   selector: 'app-ponder-scene',
   standalone: true,
+  imports: [PonderFrameComponent],
   templateUrl: './ponder-scene.component.html',
   styleUrl: './ponder-scene.component.css',
 })
 export class PonderSceneComponent implements OnChanges {
   @Input({ required: true }) recipe!: Recipe;
 
-  readonly mediaPath = 'assets/ponder/';
-  clips: PonderClip[] = [];
+  clips: FarmPonder[] = [];
   active = 0;
 
   ngOnChanges() {
     this.active = 0;
+    this.clips = this.ponders().map(clip => ({ ...clip, only: true }));
+  }
+
+  private ponders(): FarmPonder[] {
     const id = resourceSourceId(this.recipe);
-    const name = itemName(this.recipe.outputs[0].item);
+    const item = this.recipe.outputs[0].item;
+    if (this.recipe.generator) return [{
+      components: [item],
+      scene: 'farm_capture:generator_' + id,
+      title: itemName(item) + ' generator',
+      description: 'Watch block formation and collection with a Mechanical Drill.',
+    }];
+    if (CROPS.has(id)) return [{
+      components: [item],
+      scene: 'farm_capture:harvest_' + id,
+      title: 'Harvesting ' + itemName(item),
+      description: 'The Mechanical Harvester passes over mature crops and leaves them ready to regrow.',
+    }];
     const farm = this.recipe.farm;
-    if (this.recipe.generator) {
-      this.clips = [{
-        id,
-        title: name + ' generator',
-        description: 'A custom scene recorded in Create Ponder showing block formation and direct collection.',
-      }];
-    } else if (RECORDED_CROPS.has(id)) {
-      this.clips = [{
-        id,
-        title: 'Harvesting ' + name,
-        description: 'This scene uses the Create Harvester schematic to show the crop at maturity and after harvest.',
-      }];
-    } else if (farm?.scene === 'tree') {
-      this.clips = [SAW, DEPLOYER];
-    } else if (farm?.equipment[0] === 'create:mechanical_saw') {
-      this.clips = [SAW];
-    } else if (farm?.equipment[0] === 'create:mechanical_drill') {
-      this.clips = [DRILL];
-    } else {
-      this.clips = [WHEAT];
-    }
+    if (farm?.scene === 'tree') return [SAW, DEPLOYER];
+    if (farm?.equipment[0] === 'create:mechanical_saw') return [SAW];
+    if (farm?.equipment[0] === 'create:mechanical_drill') return [DRILL];
+    return [WHEAT];
   }
 }

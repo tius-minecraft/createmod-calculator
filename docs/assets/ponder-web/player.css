@@ -141,3 +141,10 @@ h2 { margin: 0 0 7px; font-size: 14px; font-weight: normal; }
 .chapter.authored time { color: #efc88d; }
 .chapter[aria-current="true"] { border-color: #7772ab; background: #191725; }
 footer { margin-top: 8px; font-size: 11px; }
+
+.embedded #categories, .embedded .library-header, .embedded.single-component #library,
+.embedded #related-section, .embedded footer, .embedded.single-scene #storyboards { display: none; }
+.embedded #library { margin-bottom: 8px; padding: 5px; }
+.embedded #viewport { height: clamp(250px, 49vw, 425px); }
+.embedded.single-scene .scene-nav button { visibility: hidden; }
+.embedded #scene-mode { margin: 4px 0; }

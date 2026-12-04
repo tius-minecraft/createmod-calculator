@@ -36,6 +36,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 import java.util.zip.GZIPOutputStream;
 
@@ -69,6 +70,7 @@ public final class SceneCapture {
         Map<Mesh, Integer> meshIds = new HashMap<>();
         List<Frame> frames = new ArrayList<>();
         List<Caption> captions = new ArrayList<>();
+        List<View> views = new ArrayList<>();
         Map<Label, Caption> active = new LinkedHashMap<>();
         String file = schematic.replace(':', '~').replace('/', '~') + "~" +
             scene.getId().getPath().replace('/', '~') + ".pcap.gz";
@@ -77,6 +79,17 @@ public final class SceneCapture {
         for (int i = 0; i < keyframes.length; i++)
             keyframes[i] = scene.getKeyframeTime(i);
 
+        var related = new TreeSet<String>();
+        var bounds = scene.getBounds();
+        for (var pos : net.minecraft.core.BlockPos.betweenClosed(bounds.minX(), bounds.minY(), bounds.minZ(),
+                bounds.maxX(), bounds.maxY(), bounds.maxZ())) {
+            var block = scene.getWorld().getBlockState(pos).getBlock();
+            var item = block.asItem();
+            if (item != net.minecraft.world.item.Items.AIR)
+                related.add(BuiltInRegistries.ITEM.getKey(item).toString());
+        }
+        var origin = new Vector3f();
+        var scale = new Vector3f();
         AnimationTickHolder.reset();
         for (int tick = 0; tick <= duration; tick++) {
             PonderUI.ponderTicks = tick;
@@ -88,21 +101,31 @@ public final class SceneCapture {
             minecraft.getEntityRenderDispatcher().prepare(scene.getWorld(), camera, null);
             minecraft.getEntityRenderDispatcher().setRenderShadow(false);
             graphics.pose().pushPose();
-            FrameBuffers capture;
+            FrameBuffers capture = null;
             try {
                 graphics.pose().setIdentity();
                 transform.apply(graphics.pose(), PARTIAL);
-                RenderSystem.setupLevelDiffuseLighting(LIGHT_0, LIGHT_1);
-                capture = new FrameBuffers(new Matrix4f(graphics.pose().last().pose()).invert(),
-                    new Matrix3f(graphics.pose().last().normal()).invert());
-                DIRECT.set(capture);
-                scene.renderScene(capture, graphics, PARTIAL);
+                var pose = graphics.pose().last();
+                // Record the effective transform so animated zoom/Y offsets from add-ons survive replay.
+                float zoom = pose.pose().getScale(scale).x / 30f;
+                // Some scenes start at zero scale while their first camera instruction is scheduled.
+                if (Float.isFinite(zoom) && zoom > .00001f) {
+                    var inverse = new Matrix4f(pose.pose()).invert();
+                    float offset = 1 - inverse.transformPosition(360, 240, 200, origin).y;
+                    View previous = views.isEmpty() ? null : views.getLast();
+                    if (previous == null || Math.abs(zoom - previous.zoom) > .0001f || Math.abs(offset - previous.offsetY) > .0001f)
+                        views.add(new View(tick, zoom, offset));
+                    RenderSystem.setupLevelDiffuseLighting(LIGHT_0, LIGHT_1);
+                    capture = new FrameBuffers(inverse, new Matrix3f(pose.normal()).invert());
+                    DIRECT.set(capture);
+                    scene.renderScene(capture, graphics, PARTIAL);
+                }
             } finally {
                 DIRECT.remove();
                 graphics.pose().popPose();
             }
             List<Integer> draws = new ArrayList<>();
-            for (Vertices batch : capture.all) {
+            for (Vertices batch : capture == null ? List.<Vertices>of() : capture.all) {
                 byte[] vertices = batch.finish();
                 if (vertices.length == 0)
                     continue;
@@ -154,7 +177,8 @@ public final class SceneCapture {
         }
         return new Recording(scene.getId().toString(), schematic, scene.getTitle(), file, duration, new ArrayList<>(List.of(component)),
             new int[]{scene.getBasePlateOffsetX(), scene.getBasePlateOffsetZ(), scene.getBasePlateSize()},
-            scene.getScaleFactor(), scene.getYOffset(), keyframes, captions, meshes.size(), Files.size(geometry));
+            views.getFirst().zoom, views.getFirst().offsetY, keyframes, captions,
+            views.size() > 1 ? views : null, List.copyOf(related), meshes.size(), Files.size(geometry));
     }
 
     public static boolean captureImmediate(MeshData data) {
@@ -225,7 +249,10 @@ public final class SceneCapture {
     }
 
     record Recording(String id, String schematic, String title, String file, int duration, List<String> components, int[] base,
-                     float zoom, float offsetY, int[] keyframes, List<Caption> captions, int meshCount, long bytes) {}
+                     float zoom, float offsetY, int[] keyframes, List<Caption> captions, List<View> views, List<String> related,
+                     int meshCount, long bytes) {}
+
+    private record View(int tick, float zoom, float offsetY) {}
     private record Frame(float pitch, float yaw, List<Integer> draws) {}
     private record Label(String kind, String text, List<Double> point, String color, String item, boolean near) {}
 

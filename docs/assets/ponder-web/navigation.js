@@ -1,5 +1,14 @@
 const byId = id => document.getElementById(id);
 
+export function sceneUrl(component, scene, tick) {
+  const params = new URLSearchParams(location.search);
+  params.set('component', component);
+  params.set('scene', scene);
+  if (tick === undefined) params.delete('tick');
+  else params.set('tick', String(tick));
+  return '?' + params;
+}
+
 export function installNavigation(catalog, activate) {
   const { components, iconAtlas } = catalog;
   const byComponent = new Map(components.map(item => [item.id, item]));
@@ -60,7 +69,7 @@ export function installNavigation(catalog, activate) {
     related.replaceChildren(...entries.map(item => {
       const link = document.createElement('a');
       link.className = 'related-item';
-      link.href = '?' + new URLSearchParams({ component: item.id, scene: item.scenes[0] });
+      link.href = sceneUrl(item.id, item.scenes[0]);
       link.append(sprite(item), item.name);
       link.addEventListener('click', event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -80,6 +89,7 @@ export function installNavigation(catalog, activate) {
     source.hidden = !selected.source;
     if (selected.source) source.href = selected.source;
     byId('scene-position').textContent = `${component.name} · ${position + 1} / ${component.scenes.length}`;
+    document.body.classList.toggle('single-scene', component.scenes.length === 1);
     previous.disabled = position === 0;
     next.disabled = position === component.scenes.length - 1;
 
@@ -97,8 +107,7 @@ export function installNavigation(catalog, activate) {
       return row;
     }));
     if (writeUrl) {
-      const parameters = new URLSearchParams({ component: component.id, scene: selected.id });
-      history.replaceState(null, '', '?' + parameters);
+      history.replaceState(null, '', sceneUrl(component.id, selected.id));
     }
     activate(selected, component.id, initialTick);
   }
@@ -121,7 +130,7 @@ export function installNavigation(catalog, activate) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'category';
-    if (group.sprite != null) button.append(sprite(group));
+    if (group.sprite != null || group.icon) button.append(sprite(group));
     button.append(group.name);
     button.addEventListener('click', () => {
       category = group.id;

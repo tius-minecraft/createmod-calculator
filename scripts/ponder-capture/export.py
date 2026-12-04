@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent
 MINECRAFT = '1.21.1'
-NEOFORGE = 'neoforge-21.1.219'
+DEFAULT_NEOFORGE = '21.1.248'
 
 
 def profile(installation, version):
@@ -50,7 +50,7 @@ def libraries(installation, neo, vanilla):
     return list(selected.values())
 
 
-def compile_mod(installation, dependencies, mods, root):
+def compile_mod(installation, dependencies, mods, root, neoforge):
     nested = root / 'nested'
     nested.mkdir()
     jars = []
@@ -66,7 +66,7 @@ def compile_mod(installation, dependencies, mods, root):
         raise SystemExit('The installed NeoForge client JAR could not be found.')
     classes = root / 'classes'
     classes.mkdir()
-    universal = installation / 'libraries/net/neoforged/neoforge' / NEOFORGE.removeprefix('neoforge-')
+    universal = installation / 'libraries/net/neoforged/neoforge' / neoforge
     classpath = os.pathsep.join(map(str, [client, *universal.glob('*-universal.jar'), *dependencies, *mods, *jars]))
     subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '-proc:none',
                     '-classpath', classpath, '-d', classes, *sorted((ROOT / 'java').rglob('*.java'))], check=True)
@@ -76,6 +76,7 @@ def compile_mod(installation, dependencies, mods, root):
             for file in sorted(directory.rglob('*')):
                 if file.is_file():
                     archive.write(file, file.relative_to(directory))
+        archive.write(ROOT.parent / 'ponder/generator.nbt', 'assets/farm_capture/ponder/generator.nbt')
     return target
 
 
@@ -89,11 +90,12 @@ def arguments(version, key, values):
             yield re.sub(r'\$\{([^}]+)\}', lambda match: str(values[match[1]]), token)
 
 
-def run_client(installation, directory, mods, output, xvfb, scene):
+def run_client(installation, directory, mods, output, xvfb, scene, namespaces, farms, neoforge):
     vanilla = profile(installation, MINECRAFT)
-    neo = profile(installation, NEOFORGE)
+    version_name = 'neoforge-' + neoforge
+    neo = profile(installation, version_name)
     dependencies = libraries(installation, neo, vanilla)
-    capture = compile_mod(installation, dependencies, mods, directory)
+    capture = compile_mod(installation, dependencies, mods, directory, neoforge)
     game = directory / 'game'
     (game / 'mods').mkdir(parents=True)
     for index, mod in enumerate([*mods, capture]):
@@ -111,7 +113,7 @@ def run_client(installation, directory, mods, output, xvfb, scene):
     values = dict(library_directory=installation / 'libraries', classpath_separator=os.pathsep,
                   classpath=os.pathsep.join(map(str, dependencies)), natives_directory=natives,
                   launcher_name='PonderCapture', launcher_version='1', auth_player_name='Ponder',
-                  version_name=NEOFORGE, game_directory=game, assets_root=installation / 'assets',
+                  version_name=version_name, game_directory=game, assets_root=installation / 'assets',
                   assets_index_name=vanilla['assetIndex']['id'], auth_uuid='00000000-0000-4000-8000-000000000001',
                   auth_access_token='0', clientid='', auth_xuid='', user_type='legacy', version_type='release')
     game_args = list(arguments(vanilla, 'game', values))
@@ -120,6 +122,8 @@ def run_client(installation, directory, mods, output, xvfb, scene):
         del game_args[index:index + 2]
     command = ['java', '-Xmx4G', '-XX:ActiveProcessorCount=3', f'-Dponder.capture.output={output}',
                f'-Dponder.capture.scene={scene or ""}',
+               f'-Dponder.capture.namespaces={",".join(namespaces)}',
+               f'-Dponder.capture.farms={str(farms).lower()}',
                *arguments(neo, 'jvm', values), *arguments(vanilla, 'jvm', values), neo['mainClass'],
                *game_args, *arguments(neo, 'game', values), '--width', '768', '--height', '480']
     read, write = os.pipe()
@@ -141,11 +145,14 @@ def run_client(installation, directory, mods, output, xvfb, scene):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--installation', type=Path, required=True, help=f'Minecraft directory with {NEOFORGE} installed')
+    parser.add_argument('--installation', type=Path, required=True, help='Minecraft directory with NeoForge installed')
+    parser.add_argument('--neoforge', default=DEFAULT_NEOFORGE, help='Installed NeoForge version')
     parser.add_argument('--mod', type=Path, action='append', required=True, help='A mod JAR to load. Repeat for dependencies and add-ons.')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--xvfb', type=Path, default=shutil.which('Xvfb'))
     parser.add_argument('--scene', help='Record a single schematic resource location')
+    parser.add_argument('--namespace', action='append', default=[], help='Record registrations from this namespace. Repeat to include others.')
+    parser.add_argument('--farms', action='store_true', help='Register the calculator’s original farm and generator storyboards')
     args = parser.parse_args()
     if args.xvfb is None:
         parser.error('Supply --xvfb or install Xvfb.')
@@ -154,7 +161,7 @@ def main():
         parser.error('--out must be an empty directory')
     with tempfile.TemporaryDirectory(prefix='ponder-capture-') as temp:
         run_client(args.installation.resolve(), Path(temp), [mod.resolve() for mod in args.mod],
-                   output, args.xvfb.resolve(), args.scene)
+                   output, args.xvfb.resolve(), args.scene, args.namespace, args.farms, args.neoforge)
     if not (output / 'index.json').is_file():
         raise SystemExit('The client closed without a capture index.')
     index = json.loads((output / 'index.json').read_text())

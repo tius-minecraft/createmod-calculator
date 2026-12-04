@@ -273,6 +273,13 @@
                 <p>{{ generatorCollection(source) }}</p>
                 <div><a class="tool-button" [routerLink]="['/farms', sourceId(stage.recipe)]">Generator setup and rates</a></div>
               }
+              @if (stage.recipe.farm || stage.recipe.generator) {
+                <app-ponder-disclosure [recipe]="stage.recipe" [title]="itemName(stage.item)" />
+              } @else {
+                @if (stagePonder(stage.recipe.machine); as ponder) {
+                  <app-ponder-disclosure [selection]="ponder" [title]="machines[stage.recipe.machine].label" />
+                }
+              }
               @if (settings.view === 'graph' && stage.input.length) {
                 <div>
                   <h3>Inputs per minute</h3>

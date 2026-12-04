@@ -6,7 +6,6 @@ export interface BlockGenerator {
   material: string;
   ground?: string;
   formation: string;
-  recording?: false;
 }
 
 export function resourceSourceId(recipe: Recipe): string {
@@ -53,7 +52,6 @@ export const AERONAUTICS_BLOCK_GENERATORS = [
     material: 'aeronautics:levitite_blend_bucket',
     formation: 'Guide flowing lava into placed Levitite Blend. Use the blend as a placed catalyst. '
       + 'Source lava at the contact forms obsidian. Keep heat sources away from the blend to avoid crystallizing it.',
-    recording: false,
   }),
 ];
 

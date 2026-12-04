@@ -1,4 +1,4 @@
-import { clamp } from './scene.js?v=7';
+import { clamp } from './scene.js?v=8';
 
 const stride = 28;
 const quadLimit = 65532;
@@ -93,16 +93,21 @@ function readRecording(buffer, scene, materials) {
   return { vertices, meshes, frames };
 }
 
-let catalogRequest;
-export function loadCaptureCatalog() {
-  catalogRequest ??= fetch('./capture/index.json?v=7')
+const catalogs = new Map();
+export function loadCaptureCatalog(pack = '') {
+  if (!catalogs.has(pack)) {
+    const root = pack ? './capture/' + pack + '/' : './capture/';
+    const version = pack ? '8' : '7';
+    const request = fetch(root + 'index.json?v=' + version)
     .then(response => response.ok ? response.json() : null)
     .then(data => {
       if (!data) return null;
       if (data.version !== 1) throw new Error('Unsupported Ponder capture index.');
-      return { ...data, scenes: new Map(Object.entries(data.scenes)) };
-    }).catch(error => { catalogRequest = undefined; throw error; });
-  return catalogRequest;
+      return { ...data, root, version, scenes: new Map(Object.entries(data.scenes)) };
+    }).catch(error => { catalogs.delete(pack); throw error; });
+    catalogs.set(pack, request);
+  }
+  return catalogs.get(pack);
 }
 
 export function captureChunkAt(scene, tick) {
@@ -111,20 +116,20 @@ export function captureChunkAt(scene, tick) {
 
 const textures = new Map();
 
-function loadImage(name) {
-  if (!textures.has(name)) {
+function loadImage(url) {
+  if (!textures.has(url)) {
     const image = new Image();
-    textures.set(name, new Promise((resolve, reject) => {
+    textures.set(url, new Promise((resolve, reject) => {
       image.onload = () => resolve(image);
-      image.onerror = () => { textures.delete(name); reject(new Error('A Ponder recording texture failed to load.')); };
-      image.src = './capture/textures/' + name + '?v=7';
+      image.onerror = () => { textures.delete(url); reject(new Error('A Ponder recording texture failed to load.')); };
+      image.src = url;
     }));
   }
-  return textures.get(name);
+  return textures.get(url);
 }
 
-async function loadGeometry(scene, signal) {
-  const response = await fetch('./capture/' + scene.file + '?v=7', { signal });
+async function loadGeometry(catalog, scene, signal) {
+  const response = await fetch(catalog.root + scene.file + '?v=' + catalog.version, { signal });
   if (!response.ok) throw new Error('Ponder recording could not be loaded.');
   let buffer = await response.arrayBuffer();
   if (new DataView(buffer).getUint16(0) === 0x1f8b) {
@@ -136,22 +141,23 @@ async function loadGeometry(scene, signal) {
 }
 
 async function loadTextures(catalog, names, animations) {
+  const imageUrl = name => catalog.root + 'textures/' + name + '?v=' + catalog.version;
   return new Map(await Promise.all([...names].map(async name => {
     const sheet = (!animations || animations.includes(name)) && catalog.animations?.[name];
-    const [image, frames] = await Promise.all([loadImage(name), sheet && loadImage(sheet.file)]);
+    const [image, frames] = await Promise.all([loadImage(imageUrl(name)), sheet && loadImage(imageUrl(sheet.file))]);
     return [name, { image, frames, sprites: sheet?.sprites }];
   })));
 }
 
 export async function loadCapture(catalog, scene, signal) {
   const [buffer, images] = await Promise.all([
-    loadGeometry(scene, signal),
+    loadGeometry(catalog, scene, signal),
     scene.textures && loadTextures(catalog, scene.textures, scene.animations),
   ]);
   signal?.throwIfAborted();
   const recording = readRecording(buffer, scene, catalog.materials);
   const names = new Set(recording.meshes.map(mesh => catalog.materials[mesh.material].texture).filter(Boolean));
-  return { ...recording, images: images ?? await loadTextures(catalog, names, scene.animations) };
+  return { ...recording, root: catalog.root, images: images ?? await loadTextures(catalog, names, scene.animations) };
 }
 
 const radians = Math.PI / 180;
@@ -275,6 +281,7 @@ export class CaptureRenderer {
   }
 
   load(recording, materials) {
+    this.root = recording.root;
     this.materials = materials;
     this.meshes = recording.meshes;
     this.frames = recording.frames;
@@ -283,10 +290,11 @@ export class CaptureRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, recording.vertices, gl.STATIC_DRAW);
     this.activeTextures = [];
     for (const [name, source] of recording.images) {
-      let entry = this.materialTextures.get(name);
+      const key = this.root + name;
+      let entry = this.materialTextures.get(key);
       if (!entry) {
         entry = { texture: this.uploadTexture(source.image) };
-        this.materialTextures.set(name, entry);
+        this.materialTextures.set(key, entry);
       }
       if (source.frames) {
         if (!entry.animations) Object.assign(entry, this.prepareAnimation(source));
@@ -368,9 +376,10 @@ export class CaptureRenderer {
     const [x, z, size] = scene.base;
     const sample = this.frames[clamp(Math.floor(tick), 0, this.frames.length - 1)];
     this.matrix = camera(sample.pitch, sample.yaw + yawOffset);
-    this.center = [x + size / 2, 1 - scene.offsetY, z + size / 2];
+    const view = scene.views?.findLast(view => view.tick <= timelineTick) ?? scene;
+    this.center = [x + size / 2, 1 - view.offsetY, z + size / 2];
     this.size = [width, height];
-    this.scale = Math.min(width * .67 / (size + 1.55), height * .78 / (size * .72 + 1.25)) * scene.zoom;
+    this.scale = Math.min(width * .67 / (size + 1.55), height * .78 / (size * .72 + 1.25)) * view.zoom;
     gl.uniformMatrix3fv(uniform.camera, false, this.matrix);
     gl.uniform3fv(uniform.center, this.center);
     gl.uniform2f(uniform.zoom, 2 * this.scale / Math.max(1, width), 2 * this.scale / Math.max(1, height));
@@ -393,7 +402,7 @@ export class CaptureRenderer {
     const { mode, texture, repeat, cull, depthTest, depthWrite, translucent } = material;
     if (this.boundMaterial !== material) {
       this.boundMaterial = material;
-      const source = this.materialTextures.get(texture);
+      const source = this.materialTextures.get(this.root + texture);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, source?.emission ?? this.noEmission);
       gl.activeTexture(gl.TEXTURE0);

@@ -104,8 +104,9 @@ export const TAB_GROUPS: { id: string; label: string; tabs: OptionalAddonTab[] }
   { id: 'processing', label: 'Processing', tabs: [...machineTabs, ...WORKSHOP_TABS].filter(tab => !LOGISTICS.has(tab.id)) },
   { id: 'logistics', label: 'Logistics', tabs: [...machineTabs, ...WORKSHOP_TABS].filter(tab => LOGISTICS.has(tab.id)) },
   { id: 'generators', label: 'Power generators', tabs: [...GENERATOR_TABS, ...BURNER_TABS] },
-  { id: 'farms', label: 'Resources', tabs: [FARMS_TAB, PONDER_TAB] },
+  { id: 'farms', label: 'Resources', tabs: [FARMS_TAB] },
   { id: 'planning', label: 'Planning', tabs: [PLANNER_TAB] },
+  { id: 'guides', label: 'Guides', tabs: [PONDER_TAB] },
 ].map(group => ({ ...group, tabs: [...group.tabs, ...DIESEL_TABS.filter(tab => tab.group === group.id)] }));
 
 export const CALCULATOR_TABS = [...TAB_GROUPS.flatMap(group => group.tabs), ...ADDITION_TABS];

@@ -1,10 +1,10 @@
 .tab-groups {
-  --resources-width: 144px;
+  --resources-width: 80px;
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) minmax(var(--resources-width), 1fr) minmax(80px, 1fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) minmax(var(--resources-width), 1fr) minmax(75px, 1fr) minmax(75px, 1fr);
   gap: 13px 16px;
 }
-.extra-resources { --resources-width: 212px; }
+.extra-resources { --resources-width: 144px; }
 
 .processing { grid-column: 1 / -1; }
 
@@ -82,7 +82,7 @@ img {
 }
 
 @media (max-width: 880px) {
-  .tab-groups { grid-template-columns: minmax(0, 1fr) minmax(126px, auto) minmax(60px, auto); gap: 10px; }
+  .tab-groups { grid-template-columns: minmax(0, 1fr) minmax(60px, auto) minmax(60px, auto) minmax(60px, auto); gap: 10px; }
   .logistics { grid-column: 1 / -1; }
   .tile-list { gap: 3px; }
 }
