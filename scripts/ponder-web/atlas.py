@@ -25,8 +25,9 @@ class Atlas:
         if image is None:
             return None
         if quadrant is not None:
-            w, h = image.width // 4, image.height // 4
-            x, y = quadrant % 4 * w, quadrant // 4 * h
+            size, tile = quadrant
+            w, h = image.width // size, image.height // size
+            x, y = tile % size * w, tile // size * h
             image = image.crop((x, y, x + w, y + h))
         animation = None
         if stacked:

@@ -27,7 +27,6 @@ SCENES = ("shaft/relay", "shaft/encasing", "cog/small", "cog/large", "cog/speedu
 FACE_FRAMES = {side: (np.subtract(points[1], points[0]), np.subtract(points[3], points[0]))
                for side, (points, _) in box_faces((0, 0, 0), (1, 1, 1)).items()}
 FACE_NORMALS = {side: np.cross(down, right) for side, (right, down) in FACE_FRAMES.items()}
-CONNECTED_TANK_TEXTURES = {f'create:block/{name}' for name in ('fluid_tank', 'fluid_tank_top', 'fluid_tank_inner', 'creative_fluid_tank')}
 IGNORE = {"minecraft:air", "minecraft:structure_void", "minecraft:cave_air", "minecraft:barrier",
           "create:crushing_wheel_controller", "create:water_wheel_structure"}
 
@@ -119,12 +118,13 @@ class Assets:
                           tint=tint, connected=connected)
 
     @lru_cache(maxsize=None)
-    def model(self, name, x=0, y=0, recenter=False, uvlock=False, tint=None, connected=()):
+    def model(self, name, x=0, y=0, recenter=False, uvlock=False, tint=None, connected=(), z=0, textures=(), scroll=False, origin=None):
         model = self.renderer.model(name)
-        matrix = rotation("y", -y) @ rotation("x", -x)
+        matrix = rotation("y", -y) @ rotation("z", -z) @ rotation("x", -x)
         vertices = []
         meshes_sprites = set()
         contexts = dict(connected)
+        replacements = dict(textures)
         for points, uv, texture, shaded, tinted, triangle, side, cull in self.surfaces(model, faces=True):
             if side:
                 normal = matrix @ FACE_NORMALS[side]
@@ -134,16 +134,19 @@ class Assets:
                     uv = (uv - 8) @ (old @ np.array(FACE_FRAMES[world_side]).T) + 8
             if cull and contexts.get(world_side) == -1:
                 continue
-            tile = contexts.get(world_side) if side else None
-            if tile is not None and tile >= 0 and texture in CONNECTED_TANK_TEXTURES:
-                texture += '_connected'
-            else:
-                tile = None
+            face_context = contexts.get(world_side, ()) if side else ()
+            tile = None
+            if face_context != -1:
+                for source, target, size, index in face_context:
+                    if texture == source and self.renderer.texture(target) is not None:
+                        texture, tile = target, (size, index)
+                        break
+            texture = replacements.get(texture, texture)
             rect = self.sprites.sprite(texture, tint if tinted else None, tile) if texture else None
             if rect is None:
                 continue
             meshes_sprites.add(rect)
-            xyz = points / 16 - ([1, 5.75 / 16, 5.75 / 16] if recenter else .5)
+            xyz = points / 16 - (origin if origin is not None else [1, 5.75 / 16, 5.75 / 16] if recenter else .5)
             xyz = xyz @ matrix.T
             a, b = xyz[1] - xyz[0], xyz[-1] - xyz[0]
             normal = np.cross(a, b) if triangle else np.cross(b, a)
@@ -151,16 +154,35 @@ class Assets:
             if not length:
                 continue
             normal /= length
-            uvs = atlas_uv(uv, rect)
+            uvs = atlas_uv(uv * (1, .5) if scroll else uv, rect)
             for i in ((0, 1, 2) if triangle else (0, 1, 2, 0, 2, 3)):
                 vertices.extend(round(float(n), 5) for n in (*xyz[i], *uvs[i], *normal))
         if not vertices:
             raise ValueError(f"No mesh in {name}")
         self.meshes.append(vertices)
-        if len(meshes_sprites) == 1 and '/belt/' in name:
+        if len(meshes_sprites) == 1 and scroll:
             _, o, _, h = next(iter(meshes_sprites))
             self.materials[len(self.meshes) - 1] = {'scroll': [o, h]}
         return len(self.meshes) - 1
+
+    @lru_cache(maxsize=None)
+    def chain(self):
+        rect = self.sprites.sprite('minecraft:block/chain')
+        if rect is None:
+            return None
+        vertices = []
+        radius = 1.5 / 16
+        for i, (a, b) in enumerate((((0, -radius), (0, radius)), ((-radius, 0), (radius, 0)))):
+            points = [(a[0], 0, a[1]), (b[0], 0, b[1]), (b[0], 1, b[1]), (a[0], 1, a[1])]
+            uv = atlas_uv([(3*i, 0), (3*i+3, 0), (3*i+3, 16), (3*i, 16)], rect)
+            for sign in (-1, 1):
+                normal = (sign, 0, 0) if i == 0 else (0, 0, sign)
+                for j in (0, 1, 2, 0, 2, 3):
+                    vertices.extend((*points[j], *map(float, uv[j]), *normal))
+        self.meshes.append(vertices)
+        index = len(self.meshes) - 1
+        self.materials[index] = {'scroll': [rect[1], rect[3]], 'repeat': True}
+        return index
 
     def variant(self, name, properties):
         variants = self.blockstate(name).get("variants", {})
@@ -435,7 +457,8 @@ def main():
     log = record(args.create_checkout, identifiers, list(worlds.values())) if identifiers else ''
     args.out.mkdir(parents=True, exist_ok=True)
     if args.out.resolve() != PLAYER:
-        for name in ("index.html", "viewer.html", "viewer-v3.html", "viewer-v4.html", "player.js", "scene.js", "renderer.js", "navigation.js", "motion.js"):
+        for name in ("index.html", "viewer.html", "viewer-v3.html", "viewer-v4.html", "viewer-v5.html",
+                     "player.js", "scene.js", "renderer.js", "navigation.js", "motion.js", "belt.js", "mechanisms.js"):
             shutil.copyfile(PLAYER / name, args.out / name)
         shutil.copyfile(PLAYER.parent / "fonts/minecraft.otf", args.out / "minecraft.otf")
         style = (PLAYER / "player.css").read_text().replace("../fonts/minecraft.otf", "./minecraft.otf")

@@ -1,7 +1,7 @@
-import { installNavigation } from './navigation.js?v=4';
-import { Renderer } from './renderer.js?v=4';
-import { add, chapters, clamp, sample, seconds } from './scene.js?v=4';
-import { sampleMotion } from './motion.js?v=4';
+import { installNavigation } from './navigation.js?v=5';
+import { Renderer } from './renderer.js?v=5';
+import { add, chapters, clamp, sample, seconds } from './scene.js?v=5';
+import { sampleMotion } from './motion.js?v=5';
 
 const byId = id => document.getElementById(id);
 const viewport = byId('viewport'), toggle = byId('toggle');
@@ -24,12 +24,12 @@ function image(source) {
   return new Promise((resolve, reject) => {
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Ponder textures could not be loaded.'));
-    img.src = source + '?v=4';
+    img.src = source + '?v=5';
   });
 }
 
 async function json(path) {
-  const response = await fetch(path + '?v=4');
+  const response = await fetch(path + '?v=5');
   if (!response.ok) throw new Error('Ponder data could not be loaded.');
   return response.json();
 }
@@ -278,7 +278,7 @@ function annotate(frame) {
         const icon = document.createElement('span');
         const { image, columns, rows } = catalog.iconAtlas;
         icon.className = 'control-item';
-        icon.style.backgroundImage = `url("${image}?v=4")`;
+        icon.style.backgroundImage = `url("${image}?v=5")`;
         icon.style.backgroundSize = columns * 20 + 'px ' + rows * 20 + 'px';
         icon.style.backgroundPosition = -sprite % columns * 20 + 'px ' + -Math.floor(sprite / columns) * 20 + 'px';
         box.prepend(icon);

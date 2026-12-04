@@ -1,4 +1,5 @@
-import { add, clamp, scale } from './scene.js?v=4';
+import { add, clamp, scale } from './scene.js?v=5';
+import { chainSpan } from './mechanisms.js?v=5';
 
 const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const negate = a => scale(a, -1);
@@ -10,6 +11,7 @@ function multiply(a, b) {
   return [0, 3, 6].flatMap(i => apply(a, b.slice(i, i + 3)));
 }
 const transpose = matrix => [0, 1, 2].flatMap(i => [matrix[i], matrix[i + 3], matrix[i + 6]]);
+const stretch = (x, y = x, z = x) => [x, 0, 0, 0, y, 0, 0, 0, z];
 
 function intersectBox(origin, direction) {
   let near = 0, far = Infinity;
@@ -65,14 +67,15 @@ uniform UV_PRECISION vec2 textureSize;
 uniform UV_PRECISION vec2 scrollArea;
 uniform UV_PRECISION vec2 frameOffset;
 uniform float scroll;
+uniform float repeats;
 uniform float translucent;
 varying UV_PRECISION vec2 tileUv;
 varying float light;
 varying float facing;
 void main() {
   UV_PRECISION vec2 pixel = tileUv;
-  if (scroll != 0. && scrollArea.y > 0.) {
-    pixel.y = scrollArea.x + mod(pixel.y - scrollArea.x + scroll * scrollArea.y, scrollArea.y);
+  if (scrollArea.y > 0.) {
+    pixel.y = scrollArea.x + mod((pixel.y - scrollArea.x) * repeats + scroll * scrollArea.y, scrollArea.y);
   }
   vec4 color = texture2D(atlas, (pixel + frameOffset) / textureSize);
   if (opacity <= 0. || facing < -.0001 || color.a < (translucent > 0. ? .01 : .1)) discard;
@@ -109,7 +112,7 @@ export class Renderer {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
     this.uniform = Object.fromEntries(['camera', 'model', 'offset', 'center', 'zoom', 'textureSize', 'opacity',
-      'scrollArea', 'frameOffset', 'scroll', 'translucent']
+      'scrollArea', 'frameOffset', 'scroll', 'repeats', 'translucent']
       .map(name => [name, gl.getUniformLocation(program, name)]));
 
     let start = 0;
@@ -136,17 +139,17 @@ export class Renderer {
     gl.clearColor(0, 0, 0, 0);
   }
 
-  drawMesh(index, matrix, offset, scroll = 0) {
+  drawMesh(index, matrix, offset, scroll = 0, repeats = 1) {
     const material = this.materials[index];
     if (material?.translucent) {
       const depth = apply(this.camera, offset)[2];
       this.translucent.push({ index, matrix, offset, scroll, depth, opacity: this.opacity });
       return;
     }
-    this.paintMesh(index, matrix, offset, scroll);
+    this.paintMesh(index, matrix, offset, scroll, repeats);
   }
 
-  paintMesh(index, matrix, offset, scroll) {
+  paintMesh(index, matrix, offset, scroll, repeats = 1) {
     const { gl, uniform } = this;
     const mesh = this.meshes[index];
     if (!mesh) return;
@@ -163,6 +166,7 @@ export class Renderer {
       gl.uniform2f(uniform.frameOffset, 0, 0);
     }
     gl.uniform1f(uniform.scroll, scroll);
+    gl.uniform1f(uniform.repeats, repeats);
     gl.drawArrays(gl.TRIANGLES, mesh.start, mesh.count);
   }
 
@@ -177,7 +181,8 @@ export class Renderer {
 
     const [x, z, size] = scene.base;
     this.center = scene.focus ?? [x + size / 2, 1.15 - (scene.config?.offsetY ?? 0), z + size / 2];
-    this.camera = multiply(rotate('x', -35), multiply(rotate('y', frame.yaw + yawOffset), [1, 0, 0, 0, -1, 0, 0, 0, 1]));
+    this.yaw = frame.yaw + yawOffset;
+    this.camera = multiply(rotate('x', -35), multiply(rotate('y', this.yaw), [1, 0, 0, 0, -1, 0, 0, 0, 1]));
     this.size = [width, height];
     this.scale = Math.min(width * .67 / (size + 1.55), height * .78 / (size * .72 + 1.25)) * (scene.config?.zoom ?? 1);
     gl.uniformMatrix3fv(uniform.camera, false, this.camera);
@@ -206,7 +211,7 @@ export class Renderer {
       const { axis, cog } = block.model;
       const parity = block.pos.reduce((sum, value, i) => sum + (axis === 'xyz'[i] ? 0 : value), 0);
       const phase = parity % 2 === 0 ? 22.5 : cog ? 11.25 : 0;
-      const spin = multiply(matrix, rotate(axis, (tick * block.speed * .3 + phase) % 360));
+      const spin = multiply(matrix, rotate(axis, (block.travel * .3 + phase) % 360));
       for (const mesh of block.model.spin) this.drawMesh(mesh, spin, offset);
       for (const rotor of block.model.rotors ?? []) {
         const input = block.input;
@@ -268,10 +273,17 @@ export class Renderer {
     this.opacity = sprite.fade ? clamp(age / sprite.fade) : 1;
     if (sprite.item) {
       const onBelt = group.startsWith('createItemOnBelt');
-      const angle = onBelt ? (sprite.id * 57) % 360 : age * 2.86;
-      const orientation = multiply(rotate('y', angle), onBelt && sprite.flat ? rotate('x', 90) : identity);
-      const height = onBelt ? sprite.flat ? .12 : .15 : .1 + Math.sin(age / 10) * .075;
-      this.drawMesh(meshes[0], orientation, add(point, [0, height, 0]));
+      const upright = onBelt && sprite.upright;
+      const laidFlat = onBelt && sprite.flat && !upright;
+      const angle = upright ? 180 - this.yaw : onBelt ? sprite.beltAngle ?? (sprite.id * 57) % 360 : age * 2.86;
+      const tilt = rotate(sprite.slopeAxis, sprite.beltSlope ?? 0);
+      const alignment = upright ? identity : tilt;
+      const itemScale = onBelt && sprite.package ? 1.5 : 1;
+      const orientation = multiply(alignment, multiply(rotate('y', angle), laidFlat ? rotate('x', 90) : identity));
+      const height = onBelt ? sprite.package ? .25 : upright ? 3 / 32 : laidFlat ? -3 / 32 : .04 :
+        .1 + Math.sin(age / 10) * .075;
+      const lift = (sprite.beltSlope ? 1 / 8 : 0) + height;
+      this.drawMesh(meshes[0], multiply(orientation, stretch(itemScale)), add(point, apply(alignment, [0, lift, 0])));
     } else if (group === 'parrot') {
       this.drawMesh(meshes[0], turn, point);
       for (const side of [-1, 1]) {
@@ -279,6 +291,10 @@ export class Renderer {
         const wing = multiply(turn, rotate('z', flap * side));
         const pivot = apply(turn, [side * 1.5 / 16, 7.06 / 16, -2.76 / 16]);
         this.drawMesh(meshes[1], wing, add(point, pivot));
+      }
+      if (sprite.gear != null) {
+        const grip = multiply(turn, multiply(rotate('y', 90), multiply(rotate('x', 90), rotate('z', 90))));
+        this.drawMesh(sprite.gear, multiply(grip, stretch(1.5)), add(point, [.15, .85, -.1]));
       }
     } else if (group === 'blaze') {
       this.drawMesh(meshes[0], turn, add(point, [0, 1.6, 0]));
@@ -301,8 +317,41 @@ export class Renderer {
     const render = (mesh, delta = [0, 0, 0], transform = identity) =>
       this.drawMesh(mesh, multiply(matrix, transform), add(position, apply(matrix, delta)));
     if (type === 'belt') {
+      const { scrollScale, scrollSign } = block.model.actor;
       meshes.forEach((mesh, i) => this.drawMesh(mesh, matrix, position,
-        ((tick * block.speed / 504 + i * .5) % 1) * .5));
+        (((block.travel * scrollSign / 504 + i * .5) % 1 + 1) % 1) * scrollScale));
+    } else if (type === 'chain') {
+      for (const connection of data.chainLinks ?? []) {
+        const { start, yaw, pitch, length } = chainSpan(connection, block.speed);
+        render(meshes[0], undefined, rotate('y', yaw));
+        const orientation = multiply(rotate('y', yaw), multiply(rotate('x', 90 - pitch), rotate('y', 45)));
+        this.drawMesh(meshes[1], multiply(matrix, multiply(orientation, stretch(1, length, 1))),
+          add(position, apply(matrix, start)), -(block.travel / 360 % 1), length);
+      }
+      for (const box of block.boxes ?? []) {
+        const delta = add(box.point, [0, 17 / 16 - box.hook, 0]);
+        for (const mesh of [box.mesh, box.rigging]) render(mesh, delta, rotate('y', box.yaw));
+      }
+    } else if (type === 'frogport' && block.pose) {
+      const { yaw, pitch, head, extension, point, size, package: box, depositing } = block.pose;
+      const rotation = rotate('y', yaw);
+      const hinge = [0, .125, .1875];
+      const hinged = (mesh, t) => render(mesh, apply(rotation, add(hinge, negate(apply(t, hinge)))), multiply(rotation, t));
+      render(meshes[0], undefined, rotation);
+      hinged(meshes[data.Goggles ? 2 : 1], rotate('x', head));
+      if (extension > 0) hinged(meshes[3], multiply(rotate('x', pitch), stretch(1, 1, extension * 16 / 7)));
+      if (box) {
+        render(box.mesh, point, stretch(size));
+        if (depositing) render(box.rigging, point, stretch(size));
+      }
+    } else if (type === 'arm' && block.pose) {
+      this.drawArm(block, render);
+    } else if (type === 'crafter') {
+      if (data.Covered) render(meshes[0]);
+      if (data.displayItem) {
+        const turn = rotate('y', block.model.actor.angle);
+        render(data.displayItem[0], scale(direction, .575), multiply(turn, stretch(data.displayItem[1] ? .8 : 1.6)));
+      }
     } else if (type === 'fan') {
       const rpm = Math.sign(block.speed) * Math.min(1280, Math.max(80, 5 * Math.abs(block.speed)));
       render(meshes[0], undefined, rotate(axis, tick * rpm * .3));
@@ -347,6 +396,36 @@ export class Renderer {
       render(meshes[0], add(pivot, negate(apply(blade, pivot))), blade);
     } else {
       for (const mesh of meshes) render(mesh);
+    }
+  }
+
+  drawArm(block, render) {
+    const { meshes, ceiling } = block.model.actor;
+    const [yaw, lower, upper, pitch] = block.pose;
+    let transform = ceiling ? rotate('x', 180) : identity;
+    let point = [0, 0, 0];
+    const joint = (delta, axis, angle) => {
+      point = add(point, apply(transform, delta));
+      transform = multiply(transform, rotate(axis, angle));
+    };
+    joint([0, .25, 0], 'y', yaw);
+    render(meshes[0], point, transform);
+    joint([0, .125, 0], 'x', lower);
+    render(meshes[1], point, transform);
+    joint([0, 0, -14 / 16], 'x', upper - 180);
+    render(meshes[2], point, transform);
+    joint([0, 0, -15 / 16], 'x', pitch - 45);
+    const goggles = block.data.Goggles;
+    render(meshes[goggles ? 4 : 3], point, ceiling && goggles ? multiply(transform, rotate('z', 180)) : transform);
+    const held = block.data.arm?.held;
+    const grip = held ? held[1] ? 5 / 64 : 3 / 16 : 1 / 16;
+    for (const [mesh, signedGap] of [[meshes[5], grip], [meshes[6], -grip]]) {
+      render(mesh, add(point, apply(transform, [0, signedGap, -6 / 16])), transform);
+    }
+    if (held) {
+      const orientation = multiply(transform, rotate('x', 90));
+      const offset = add(point, apply(orientation, [0, held[1] ? -10 / 16 : -9 / 16, 0]));
+      render(held[0], offset, multiply(orientation, stretch(held[1] ? .85 : 1.75)));
     }
   }
 

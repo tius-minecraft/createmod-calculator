@@ -6,9 +6,9 @@ import re
 from catalog import preview_models
 from nbt import load
 from sourcepacks import schematic
-from storyboard import DIRECTIONS, Helper, Java, Runtime, Source, State
+from storyboard import DIRECTIONS, Helper, Java, Runtime, Source, State, offset
 from render_item_model import tint_for
-from world_models import LIQUIDS, NEIGHBORS, OPPOSITE, TANKS, WorldModels, axis_of
+from world_models import LIQUIDS, NEIGHBORS, OPPOSITE, TANKS, WorldModels, axis_of, nbt_position
 
 
 ROTATIONS = {'up': (0, 0), 'down': (180, 0), 'north': (90, 0), 'east': (90, 90),
@@ -41,15 +41,21 @@ ACTORS = {
     'mechanical_harvester': ('harvester', ('mechanical_harvester/blade',)),
     'analog_lever': ('lever', ('analog_lever/handle', 'analog_lever/indicator')),
     'encased_fan': ('fan', ('encased_fan/propeller',)),
+    'package_frogport': ('frogport', tuple('package_frogport/' + part for part in ('body', 'head', 'head_goggles', 'tongue'))),
+    'mechanical_arm': ('arm', tuple('mechanical_arm/' + part for part in
+                                  ('base', 'lower_body', 'upper_body', 'claw_base', 'claw_base_goggles',
+                                   'upper_claw_grip', 'lower_claw_grip'))),
 }
 
 
 def kinetic_axis(properties, facing):
     axis = axis_of(facing)
+    if 'axis' in properties:
+        return properties['axis']
     if 'axis_along_first' in properties:
         axes = [other for other in 'xyz' if other != axis]
         return axes[properties['axis_along_first'] != 'true']
-    return properties.get('axis', axis)
+    return axis
 
 
 def tint_for_state(name, properties):
@@ -67,8 +73,8 @@ class Models:
         self.block_entities = block_entities
         self.values = []
 
-    def resolve(self, state, connected=(), fittings=(), fluid=()):
-        return self.index(state.name, tuple(sorted(state.props.items())), connected, fittings, fluid)
+    def resolve(self, state, connected=(), fittings=(), fluid=(), features=()):
+        return self.index(state.name, tuple(sorted(state.props.items())), connected, fittings, fluid, features)
 
     @lru_cache(maxsize=None)
     def properties(self, name):
@@ -98,7 +104,7 @@ class Models:
         return ordered
 
     @lru_cache(maxsize=None)
-    def index(self, name, fields, connected=(), fittings=(), fluid=()):
+    def index(self, name, fields, connected=(), fittings=(), fluid=(), features=()):
         if name in self.ignored:
             return None
         properties = dict(fields)
@@ -109,7 +115,7 @@ class Models:
             return self.store({'item': name, 'body': [self.chest(properties.get('type', 'single'), facing, name)],
                                'spin': [], 'dial': [], 'axis': ''})
         if name == 'create:belt':
-            return self.store(self.belt(properties))
+            return self.store(self.belt(properties, dict(features)))
         if name in LIQUIDS:
             mesh = self.assets.fluid(name, int(properties.get('level', '0')), *fluid)
             if mesh is not None:
@@ -143,10 +149,27 @@ class Models:
             model['axis'] = axis
             if not model['spin']:
                 model['spin'].append(self.part('shaft', (0, 0) if axis == 'y' else (90, 90 if axis == 'x' else 0)))
-        if block in ('creative_motor', 'mechanical_bearing', 'windmill_bearing', 'clockwork_bearing', 'mechanical_crafter'):
+        if block in ('creative_motor', 'mechanical_bearing', 'windmill_bearing', 'clockwork_bearing'):
             shaft_face = facing if block == 'creative_motor' else OPPOSITE[facing]
             model['axis'] = axis_of(shaft_face)
             model['spin'].append(self.part('shaft_half', PART_FACING[shaft_face]))
+        if block == 'mechanical_crafter':
+            model['axis'] = axis_of(facing)
+            model['spin'].append(self.part('cogwheel_shaftless', (-90, -90 if model['axis'] == 'x' else 0)))
+            pointing = {'up': 0, 'right': 90, 'down': 180, 'left': 270}.get(properties.get('pointing'), 0)
+            angles = (-pointing, -HORIZONTAL_ANGLES.get(facing, 0) - 90)
+            front = ('belt', 'belt_animated') if dict(features).get('target') else ('arrow',)
+            model['body'].extend(self.part('mechanical_crafter/' + part, angles) for part in front)
+            model['actor'] = {'type': 'crafter', 'meshes': [self.part('mechanical_crafter/lid', angles)],
+                              'direction': DIRECTIONS[facing], 'angle': HORIZONTAL_ANGLES.get(facing, 0)}
+        if block == 'chain_conveyor':
+            model['body'].append(self.part('chain_conveyor/wheel', (0, 0)))
+            model['axis'] = 'y'
+            model['spin'].append(self.part('chain_conveyor/shaft', (0, 0)))
+            model['actor'] = {'type': 'chain', 'meshes': [self.part('chain_conveyor/guard', (0, 0)), self.assets.chain()]}
+        if block == 'mechanical_arm':
+            model['axis'] = 'y'
+            model['spin'].append(self.part('mechanical_arm/cog', (0, 0)))
         if block in ('gearbox', 'clutch', 'gearshift'):
             faces = [d for d in DIRECTIONS if (axis_of(d) != axis) == (block == 'gearbox')]
             model['rotors'] = [{'mesh': self.part('shaft_half', PART_FACING[d]), 'axis': axis_of(d),
@@ -157,9 +180,18 @@ class Models:
             model['spin'].append(self.part('shaft_half', PART_FACING[OPPOSITE[facing] if block == 'encased_fan' else facing]))
             if block == 'hand_crank':
                 model['spin'].append(self.part('hand_crank/handle', PART_FACING[OPPOSITE[facing]]))
-        if block in ('water_wheel', 'large_water_wheel', 'crushing_wheel') and properties.get('extension') != 'true':
-            wheel = self.part('water_wheel/wheel', ROTATIONS[facing]) if block == 'water_wheel' else None
-            model['spin'].extend([wheel] if wheel is not None else model['body'])
+        if block in ('water_wheel', 'large_water_wheel'):
+            if block == 'water_wheel':
+                path, angles = 'water_wheel/wheel', ROTATIONS[facing]
+            else:
+                path = 'large_water_wheel/block' + ('_extension' if properties.get('extension') == 'true' else '')
+                angles = ROTATIONS[{'x': 'east', 'y': 'up', 'z': 'south'}[axis]]
+                model['body'] = []
+            material = dict(features).get('wheelMaterial', 'minecraft:oak_planks')
+            model['spin'].append(self.assets.model('create:block/' + path, *angles, textures=self.wood_textures(material)))
+            model['axis'] = axis
+        if block == 'crushing_wheel':
+            model['spin'].extend(model['body'])
             model['body'] = []
             model['axis'] = axis
         if block in ACTORS:
@@ -176,8 +208,10 @@ class Models:
                 rotation = (0, -HORIZONTAL_ANGLES.get(facing, 0))
             if kind in ('press', 'mixer', 'movePulley', 'spout'):
                 rotation = (0, 0)
-            model.update(actor={'type': kind, 'meshes': [self.part(path, rotation) for path in parts],
+            model.update(actor={'type': kind, 'meshes': [self.part(path, rotation, (0, 0, 0) if kind == 'arm' else None) for path in parts],
                                 'axis': axis, 'direction': DIRECTIONS.get(facing, DIRECTIONS['up'])})
+            if kind == 'arm':
+                model['actor']['ceiling'] = properties.get('ceiling') == 'true'
             if kind == 'harvester':
                 model['actor']['angle'] = -rotation[1]
         if block in ('packager', 'repackager'):
@@ -205,14 +239,26 @@ class Models:
         self.values.append(value)
         return len(self.values) - 1
 
-    def part(self, name, rotation):
+    def part(self, name, rotation, origin=None):
         try:
-            return self.assets.model('create:block/' + name, *rotation)
+            return self.assets.model('create:block/' + name, *rotation, origin=origin)
         except (ValueError, KeyError):
             return None
 
     def fluid_model(self, name):
         return self.assets.fluid(name, -1)
+
+    @lru_cache(maxsize=None)
+    def wood_textures(self, material):
+        namespace, name = material.split(':', 1)
+        if not name.endswith('_planks'):
+            return ()
+        wood = name.removesuffix('_planks')
+        log = next((f'{namespace}:block/{wood}_{kind}' for kind in ('log', 'stem', 'block')
+                    if self.assets.renderer.texture(f'{namespace}:block/{wood}_{kind}') is not None), 'minecraft:block/oak_log')
+        replacements = (('block/oak_planks', f'{namespace}:block/{name}'), ('block/oak_log', log),
+                        ('block/oak_log_top', log + '_top'))
+        return tuple((src, target) for src, target in replacements if self.assets.renderer.texture(target) is not None)
 
     @lru_cache(maxsize=None)
     def item_mesh(self, name):
@@ -224,7 +270,17 @@ class Models:
         except (ValueError, KeyError):
             return None
 
-    def belt(self, properties):
+    @lru_cache(maxsize=None)
+    def item_tag(self, name):
+        payload = self.assets.read(f'data/create/tags/item/{name}.json')
+        return {entry if isinstance(entry, str) else entry.get('id') for entry in
+                (json.loads(payload).get('values', []) if payload else [])}
+
+    def item_upright(self, name):
+        return name not in self.item_tag('not_upright_on_belt') and (
+            name.endswith('_bucket') or name == 'minecraft:bucket' or name in self.item_tag('upright_on_belt'))
+
+    def belt(self, properties, features):
         facing = properties.get('facing', 'north')
         slope = properties.get('slope', 'horizontal')
         part = properties.get('part', 'middle')
@@ -235,14 +291,42 @@ class Models:
             part = 'middle'
         yaw = HORIZONTAL_ANGLES.get(facing, 0) + (180 if slope == 'upward' else 270 if slope == 'sideways' else 0)
         pitch = 90 if slope in ('sideways', 'vertical') else 0
+        roll = 90 if slope == 'sideways' else 0
         names = ('diagonal_' + part,) if diagonal else (part, part + '_bottom')
         axis = 'y' if slope == 'sideways' else 'x' if facing in ('north', 'south') else 'z'
         spin = []
         if properties.get('part') in ('start', 'end', 'pulley'):
-            spin.append(self.part('belt_pulley', (0, 90 if axis == 'x' else 0)))
-        return {'item': 'create:belt', 'body': [], 'spin': [mesh for mesh in spin if mesh is not None], 'dial': [], 'axis': axis,
-                'facing': DIRECTIONS[facing], 'slope': slope,
-                'actor': {'type': 'belt', 'meshes': [self.part('belt/' + name, (pitch, -yaw)) for name in names]}}
+            spin.append(self.part('belt_pulley', (-180 if axis == 'y' else -90, -90 if axis == 'x' else 0)))
+        color = features.get('Dye', '').lower()
+        suffix = '_diagonal' if diagonal else ''
+        belt_texture = f'create:block/belt/{color}{suffix}_scroll' if color else f'create:block/belt{suffix}_scroll'
+        if self.assets.renderer.texture(belt_texture) is None:
+            belt_texture = f'create:block/belt{suffix}_scroll'
+        meshes = []
+        for name in names:
+            texture = 'belt_diagonal' if diagonal else 'belt_offset' if name.endswith('_bottom') else 'belt'
+            meshes.append(self.assets.model('create:block/belt/' + name, -pitch, -yaw, z=-roll,
+                                           textures=((f'create:block/{texture}', belt_texture),), scroll=True))
+        body = []
+        casing = features.get('Casing', 'BRASS').lower()
+        if properties.get('casing') == 'true':
+            replacements = (('create:block/belt/brass_belt_casing', 'create:block/belt/andesite_belt_casing'),) if casing == 'andesite' else ()
+            try:
+                variant = self.assets.variant('create:belt', {'waterlogged': 'false', **properties})
+                body.append(self.assets.model(variant['model'], variant.get('x', 0), variant.get('y', 0), textures=replacements))
+            except ValueError:
+                pass
+            if features.get('Covered'):
+                body.append(self.part(f'belt_cover/{"andesite" if casing == "andesite" else "brass"}_belt_cover_{axis_of(facing)}', (0, 0)))
+        along_x = axis_of(facing) == 'x'
+        positive = facing in ('east', 'south')
+        flip_scroll = diagonal and ((slope == 'downward') != along_x) or not diagonal and slope != 'sideways' and along_x
+        flip_scroll = flip_scroll or slope == 'sideways' and not positive
+        scroll_sign = (1 if positive else -1) * (-1 if flip_scroll else 1)
+        return {'item': 'create:belt', 'body': [mesh for mesh in body if mesh is not None],
+                'spin': [mesh for mesh in spin if mesh is not None], 'dial': [], 'axis': axis,
+                'facing': DIRECTIONS[facing], 'slope': slope, 'beltPart': properties.get('part'),
+                'actor': {'type': 'belt', 'meshes': meshes, 'scrollSign': scroll_sign, 'scrollScale': .375 if diagonal else .5}}
 
     @lru_cache(maxsize=None)
     def chest(self, layout, facing, item):
@@ -287,6 +371,63 @@ class Models:
         return None
 
 
+def package_visual(models, item):
+    if not isinstance(item, str):
+        return None
+    mesh = models.item_mesh(item)
+    if mesh is None:
+        return None
+    size = re.search(r'_(\d+x\d+)$', item)
+    size = size[1] if size else '12x10'
+    rigging = models.item_mesh('create:package/rigging_' + size)
+    hook = {'12x12': 23, '10x12': 22, '10x8': 18, '12x10': 21}.get(size, 21) / 16
+    return {'mesh': mesh, 'rigging': rigging, 'hook': hook}
+
+
+def arm_points(points, pos, world):
+    heights = {'belt': 13 / 16, 'depot': 14 / 16, 'chute': 1, 'basin': 1, 'jukebox': 1}
+    result = {'take': [], 'deposit': []}
+    for point in points:
+        relative = nbt_position(point.get('Pos'))
+        if relative is None:
+            continue
+        kind = point.get('Type', '').split(':')[-1]
+        target = world.get(offset(pos, relative), State('', {}))
+        center = offset(relative, (0, heights.get(kind, .5) - .5, 0))
+        facing = 'down'
+        if kind in ('funnel', 'mechanical_crafter', 'deployer'):
+            facing = OPPOSITE.get(target.props.get('facing', 'up'), 'down')
+            center = offset(center, DIRECTIONS[facing], {'funnel': .15, 'mechanical_crafter': .5, 'deployer': .65}[kind])
+        result.get(point.get('Mode', '').lower(), []).append({'point': center, 'face': DIRECTIONS[facing]})
+    return result
+
+
+def block_visual_data(state, data, pos, world, models):
+    if state.name == 'create:mechanical_crafter':
+        return {'Covered': data.get('Cover', False)}
+    if state.name == 'create:mechanical_arm':
+        return {'armPoints': arm_points(data.get('InteractionPoints', []), pos, world), 'Goggles': data.get('Goggles', False)}
+    if state.name == 'create:package_frogport':
+        target = data.get('Target', {})
+        visual = {'PlacedYaw': data.get('PlacedYaw', 0), 'portAddress': data.get('AddressFilter', ''),
+                  'receive': data.get('AcceptsPackages', True), 'Goggles': data.get('Goggles', False)}
+        if (relative := nbt_position(target.get('relative_pos'))) is not None:
+            visual['portTarget'] = {'pos': offset(pos, relative), 'connection': nbt_position(target.get('connection')),
+                                    'position': target.get('chain_pos', 0), 'flipped': target.get('flipped', False)}
+        return visual
+    if state.name == 'create:chain_conveyor':
+        packages = []
+        groups = [*data.get('TravellingPackages', []), {'Packages': data.get('LoopingPackages', [])}]
+        for group in groups:
+            for box in group.get('Packages', []):
+                item = box.get('Item', {})
+                if visual := package_visual(models, item.get('id')):
+                    packages.append({**visual, 'position': box.get('Position', 0), 'connection': nbt_position(group.get('Target')),
+                                     'address': item.get('components', {}).get('create:package_address', '')})
+        return {'chainLinks': [p for value in data.get('Connections', []) if (p := nbt_position(value))], 'chainPackages': packages}
+    return {}
+
+
 def convert(entry, program, world, models, translations, ponder):
     if 'entry' in entry:
         owner, method = entry['entry']
@@ -308,6 +449,9 @@ def convert(entry, program, world, models, translations, ponder):
             runtime.missing.add('model.' + state.name)
         data = runtime.nbt.get(p, {})
         block = {'pos': p, 'model': model, 'speed': data.get('Speed', 0)}
+        visual = block_visual_data(state, data, p, runtime.original, models)
+        if visual:
+            block['data'] = visual
         if p in appearance.sources:
             block['input'] = appearance.sources[p]
         tank = data.get('TankContent', {})
@@ -324,6 +468,10 @@ def convert(entry, program, world, models, translations, ponder):
     actions = []
     fluid_amounts = {p: (block.get('TankContent') or {}).get('Amount', 0) for p, block in runtime.nbt.items()}
     for op in runtime.actions:
+        if op['op'] == 'crafterLink':
+            for pos in sorted(appearance.toggle_crafters(op['pos'], op['other'])):
+                actions.append({'op': 'block', 'tick': op['tick'], 'pos': pos, 'model': appearance.model(pos)})
+            continue
         if 'cells' in op:
             op['cells'] = [index[p] for p in op['cells'] if p in index]
             if not op['cells']:
@@ -358,6 +506,10 @@ def convert(entry, program, world, models, translations, ponder):
             op['text'] = translations.get('create.ponder.shared.' + key, translations.get('ponder.shared.' + key, key))
         if op['op'] == 'blockData':
             data = op['data']
+            kind = appearance.states.get(op['pos'], State('', {})).name
+            if ('wheelMaterial' in data or (kind == 'create:belt' and any(key in data for key in ('Casing', 'Covered', 'Dye')))):
+                appearance.model_data.setdefault(op['pos'], {}).update(data)
+                actions.append({'op': 'block', 'tick': op['tick'], 'pos': op['pos'], 'model': appearance.model(op['pos'])})
             if 'amount' in data:
                 p = op['pos']
                 item = data.pop('fluid', 'minecraft:water').replace('flowing_', '')
@@ -375,7 +527,20 @@ def convert(entry, program, world, models, translations, ponder):
                     data['fluid'] = {'mesh': models.fluid_model(item), 'height': min(amount / 1000, 1) * .38, 'width': width}
             data_fields = {'AnimatedSpeed', 'Running', 'RunningTicks', 'Offset', 'ProcessingTicks', 'fluid',
                            'filter', 'displayItem', 'displayText', 'displayColor', 'signal', 'stationFlag', 'controls',
-                           'heldBox', 'previouslyUnwrapped', 'animationTicks', 'animationInward'}
+                           'heldBox', 'previouslyUnwrapped', 'animationTicks', 'animationInward', 'Casing', 'Covered', 'Dye',
+                           'armInstruction', 'frogAnimation', 'chainTransfer', 'chainLink', 'Goggles', 'wheelMaterial'}
+            if 'armInstruction' in data:
+                instruction = data['armInstruction']
+                item = models.assets.item(instruction.pop('item'))
+                instruction['held'] = list(item) if item is not None else None
+            if 'frogAnimation' in data:
+                animation = data['frogAnimation']
+                animation['package'] = package_visual(models, animation.pop('item'))
+            if isinstance(data.get('displayItem'), str):
+                display = models.assets.item(data['displayItem'])
+                data['displayItem'] = list(display) if display is not None else None
+            if kind == 'create:mechanical_crafter' and 'Cover' in data:
+                data['Covered'] = data.pop('Cover')
             for field in ('heldBox', 'previouslyUnwrapped'):
                 if field in data and isinstance(data[field], str):
                     data[field] = models.item_mesh(data[field])
@@ -385,16 +550,21 @@ def convert(entry, program, world, models, translations, ponder):
                 item = models.assets.item(op['item'])
                 if item is not None:
                     mesh, flat = item
-                    op.update(meshes=[mesh], flat=flat)
+                    op.update(meshes=[mesh], flat=flat, upright=models.item_upright(op['item']), package='_package' in op['item'])
             elif not isinstance(op.get('item'), str):
                 op.pop('item', None)
                 op['meshes'] = models.entity(op['group'])
                 if not op['meshes']:
                     runtime.missing.add('entity.' + op['group'])
                     continue
+                if op.pop('wrench', False):
+                    item = models.assets.item('create:wrench')
+                    if item is not None:
+                        op['gear'] = item[0]
         if op['op'] == 'editSprite' and isinstance(op.get('item'), str):
             item = models.assets.item(op['item'])
-            op.update(meshes=[item[0]] if item else None, flat=bool(item and item[1]))
+            op.update(meshes=[item[0]] if item else None, flat=bool(item and item[1]),
+                      upright=models.item_upright(op['item']), package='_package' in op['item'])
         try:
             json.dumps(op, allow_nan=False)
         except (ValueError, TypeError):

@@ -116,6 +116,9 @@ class Java:
 
     def method(self, name, args, owner=None):
         owner = owner or self.owner
+        if name == 'boxTransfer' and len(args) == 3 and isinstance(args[2], Target):
+            args[2].data['chainTransfer'] = offset(args[0], args[1], -1)
+            return
         method = self.source.method(owner, name, len(args))
         if method is None:
             raise Unsupported(f'{owner}.{name}/{len(args)}')
@@ -306,7 +309,10 @@ class Java:
         elif isinstance(node, tree.MethodReference):
             name = node.method.member
             location = self.value(node.expression, env)
-            return lambda *args: self.call(location, name, args)
+            def reference(*args):
+                return self.call(location, name, args)
+            reference.method_name = name
+            return reference
         else:
             raise Unsupported(type(node).__name__)
 
@@ -350,6 +356,8 @@ class Java:
         if isinstance(value, (Runtime, Operations, Helper, Box, Caption, State, Spec, Target)):
             return value.invoke(name, args)
         if isinstance(value, Symbol):
+            if value.name == 'PackageItem' and name in ('addAddress', 'clearAddress') and isinstance(args[0], str):
+                self.runtime.package_addresses[args[0]] = str(args[1]) if name == 'addAddress' else ''
             if self.source.method(value.name, name, len(args)):
                 return self.method(name, args, value.name)
             return builtin(value, name, args)
@@ -470,6 +478,9 @@ def builtin(symbol, name, args):
         return args
     if kind == 'PackageItem' and name in ('addAddress', 'clearAddress'):
         return args[0]
+    if kind == 'NBTHelper' and name in ('writeEnum', 'putMarker'):
+        args[0][args[1]] = str(args[2]) if name == 'writeEnum' else True
+        return None
     if kind == 'String' and name == 'valueOf':
         return str(args[0])
     if kind == 'String' and name == 'format':
@@ -644,6 +655,13 @@ class Target:
         elif name in fields:
             value = args[0]
             self.data[fields[name]] = str(value) if isinstance(value, Symbol) else value
+        elif self.path == '.connections' and name in ('add', 'remove'):
+            self.data['chainLink'] = {'offset': args[0], 'connected': name == 'add'}
+        elif name == 'startAnimation' and self.kind == 'blockEntity' and len(args) == 2:
+            item = args[0]
+            self.data['frogAnimation'] = {'item': item, 'deposit': args[1], 'address': self.scene.package_addresses.get(item, '') if isinstance(item, str) else ''}
+        elif name == 'applyMaterialIfValid' and isinstance(args[0], str):
+            self.data['wheelMaterial'] = args[0]
         elif name in ('discard', 'remove', 'kill'):
             self.data['hide'] = True
         elif name in ('start', 'startProcessingBasin', 'startProcessing', 'armAnimation'):
@@ -676,8 +694,11 @@ class Runtime:
                          for block in world['blocks'] if (state := world['palette'][block['state']])}
         self.blocks = self.original.copy()
         self.entities = {}
+        self.element_links = {}
+        self.created_elements = {}
         self.missing = set()
         self.nbt = {tuple(block['pos']): block.get('nbt', {}) for block in world['blocks']}
+        self.package_addresses = {}
         self.speeds = {p: fields.get('Speed', 0) for p, fields in self.nbt.items()}
         self.entity_types = {p: fields.get('id') for p, fields in self.nbt.items()}
         self.title = self.title_id = ''
@@ -715,7 +736,8 @@ class Runtime:
             elif not compatible:
                 self.entity_types[p] = registry.types.get(state.name) if registry else None
                 self.speeds[p] = 0
-            self.emit('block', pos=p, state=state, resetSpeed=not compatible or restore, speed=self.speeds.get(p, 0))
+            self.emit('block', pos=p, state=state, resetSpeed=not compatible or restore, speed=self.speeds.get(p, 0),
+                      **({'restoreData': True} if restore else {}))
             if particles:
                 self.emit('effect', effect='debris', pos=p)
 
@@ -741,6 +763,15 @@ class Runtime:
                 args[0](self)
             except Unsupported as exc:
                 self.missing.add('scene.addInstruction.' + str(exc))
+            return None
+        if name == 'addInstruction' and isinstance(args[0], Spec) and args[0].kind == 'CreateParrotInstruction':
+            _, _direction, element = args[0].args
+            if isinstance(element, Spec) and element.kind in ('ParrotElementImpl', 'ChainConveyorParrotElement'):
+                self.created_elements[id(element)] = self.entity('parrot', element.args[0], fade=10,
+                    **({'wrench': True} if element.kind == 'ChainConveyorParrotElement' else {}))
+                return None
+        if name == 'linkElement' and id(args[0]) in self.created_elements:
+            self.element_links[id(args[1])] = self.created_elements[id(args[0])]
             return None
         if name == 'idle':
             self.tick += args[0]
@@ -833,18 +864,22 @@ class Operations:
                 return scene.entity(target.kind, data.pop('point'), data.pop('velocity', (0, 0, 0)), **data)
             pos = args[0] if name == 'createItemEntity' else offset(args[0], (.5, .83, .5))
             velocity = args[1] if name == 'createItemEntity' else tuple(.025 * v for v in direction(args[1]))
-            return scene.entity(name, pos, velocity, item=args[2], pos=args[0])
+            return scene.entity(name, pos, velocity, item=args[2], pos=args[0],
+                                **({'insertion': direction(args[1])} if name != 'createItemEntity' else {}))
         elif name in ('removeItemsFromBelt', 'stallBeltItem', 'changeBeltItemTo'):
             if name == 'removeItemsFromBelt':
                 emit('clearBelt', pos=args[0])
             else:
-                emit('editSprite', id=args[0], **({'velocity': (0, 0, 0)} if name == 'stallBeltItem' else {'item': args[1]}))
+                emit('editSprite', id=args[0], **({'locked': bool(args[1])} if name == 'stallBeltItem' else {'item': args[1]}))
         elif name in ('modifyEntity', 'modifyEntities'):
             kind = str(args[0])
             links = [args[0]] if name == 'modifyEntity' else [link for link, group in scene.entities.items()
                      if (kind == 'itementity' and group == 'createItemEntity') or kind == group.lower()]
             if not links and kind not in ('superglueentity', 'itementity'):
                 scene.missing.add('world.' + name + '.' + kind)
+            if name == 'modifyEntities' and kind == 'itementity' and getattr(args[1], 'method_name', None) == 'discard':
+                emit('clearItemEntities')
+                return None
             for link in links:
                 target = Target(scene, 'entity', {})
                 args[1](target)
@@ -856,6 +891,10 @@ class Operations:
             emit('effect', effect=effect, pos=args[0])
         elif name in ('movePulley', 'moveDeployer', 'rotateBearing', 'animateBogey'):
             emit('part', pos=args[0], part=name, delta=args[1], duration=args[2])
+        elif name == 'instructArm':
+            emit('blockData', pos=args[0], data={'armInstruction': {'phase': str(args[1]), 'item': args[2], 'index': args[3]}})
+        elif name == 'connectCrafterInvs':
+            emit('crafterLink', pos=args[0], other=args[1])
         elif name == 'modifyBlockEntity':
             target = Target(scene, 'blockEntity', {'pos': args[0]})
             args[2](target)
@@ -933,6 +972,8 @@ class Operations:
 
     def special(self, name, args):
         scene = self.scene
+        if args and id(args[0]) in scene.element_links:
+            args = [scene.element_links[id(args[0])], *args[1:]]
         if name in ('createBirb', 'createCart', 'birbOnTurntable', 'birbOnSpinnyShaft'):
             cart = name == 'createCart'
             pos = offset(args[0], (.5, 1 if name == 'birbOnSpinnyShaft' else .5, .5)) if name.startswith('birbOn') else args[0]

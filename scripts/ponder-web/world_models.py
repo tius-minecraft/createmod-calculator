@@ -1,9 +1,11 @@
 """Resolve model data that depends on the blocks surrounding a storyboard cell."""
 from collections import Counter
 
+import connected
 from storyboard import DIRECTIONS, State, offset
 
 TANKS = {'create:fluid_tank', 'create:creative_fluid_tank'}
+MULTIBLOCKS = TANKS | {'create:item_vault'}
 PIPES = {'create:fluid_pipe', 'create:glass_fluid_pipe', 'create:encased_fluid_pipe', 'create:smart_fluid_pipe',
          'create:fluid_valve', 'create:mechanical_pump'}
 LIQUIDS = {'minecraft:water', 'minecraft:lava', 'create:honey', 'create:chocolate'}
@@ -46,9 +48,15 @@ class WorldModels:
         self.original = original
         self.states = original.copy()
         self.nbt = nbt
+        self.model_data = {pos: dict(data) for pos, data in nbt.items()}
         self.sources = self.input_directions()
         self.groups = {pos: nbt_position(data.get('Controller') or data.get('LastKnownPos'))
-                       for pos, data in nbt.items() if original.get(pos, AIR).name in TANKS}
+                       for pos, data in nbt.items() if original.get(pos, AIR).name in MULTIBLOCKS}
+        self.crafters = {
+            pos: offset(pos, nbt_position(data.get('ConnectedInput', {}).get('Data', [{}])[0]) or (0, 0, 0))
+            for pos, data in nbt.items() if original.get(pos, AIR).name == 'create:mechanical_crafter'
+            and data.get('ConnectedInput', {}).get('Data')
+        }
 
     def input_directions(self):
         sources = {pos: raw for pos, fields in self.nbt.items() if (raw := nbt_position(fields.get('Source'))) is not None}
@@ -69,17 +77,58 @@ class WorldModels:
 
     def model(self, pos):
         state = self.states.get(pos, AIR)
+        if state.name == 'create:belt':
+            fields = self.model_data.get(pos, {})
+            return self.models.resolve(state, features=tuple((name, fields[name]) for name in ('Casing', 'Covered', 'Dye') if name in fields))
+        if state.name in ('create:water_wheel', 'create:large_water_wheel'):
+            data = self.model_data.get(pos, {})
+            material = data.get('wheelMaterial', data.get('Material', {}).get('Name', 'minecraft:oak_planks'))
+            return self.models.resolve(state, features=(('wheelMaterial', material),))
         if state.name in TANKS:
             return self.models.resolve(state, connected=self.tank_textures(pos, state))
+        textures = connected.scene_textures(self, pos, state) if connected.contextual(state.name) else ()
         if state.name in PIPES:
-            return self.models.resolve(state, fittings=self.pipe_fittings(pos, state))
+            return self.models.resolve(state, connected=textures, fittings=self.pipe_fittings(pos, state))
         if state.name in LIQUIDS:
             heights, sides = self.fluid_shape(pos, state.name)
             return self.models.resolve(state, fluid=(heights, sides))
-        return self.models.resolve(state)
+        if state.name == 'create:mechanical_crafter':
+            facing = state.props.get('facing', 'north')
+            right = {'north': 'east', 'east': 'south', 'south': 'west', 'west': 'north'}[facing]
+            pointing = state.props.get('pointing', 'up')
+            direction = {'up': 'up', 'down': 'down', 'right': right, 'left': OPPOSITE[right]}[pointing]
+            other = self.states.get(offset(pos, DIRECTIONS[direction]), AIR)
+            reverse = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
+            target = (other.name == state.name and other.props.get('facing') == facing
+                      and other.props.get('pointing', 'up') != reverse[pointing])
+            return self.models.resolve(state, connected=textures, features=(('target', target),))
+        return self.models.resolve(state, connected=textures)
+
+    def toggle_crafters(self, first, second):
+        controller = self.crafters.get(first, first)
+        other = self.crafters.get(second, second)
+        def group(root):
+            return {pos for pos, owner in self.crafters.items() if owner == root} | {root}
+        affected = group(controller) | group(other)
+        if controller != other:
+            self.crafters.update(dict.fromkeys(affected, controller))
+        else:
+            remaining, visited, pending = affected - {first, second}, {second}, [second]
+            while pending:
+                current = pending.pop()
+                for direction in CARDINAL:
+                    neighbor = offset(current, direction)
+                    if neighbor in remaining:
+                        remaining.remove(neighbor)
+                        visited.add(neighbor)
+                        pending.append(neighbor)
+            self.crafters.update(dict.fromkeys(remaining | {first}, first))
+            self.crafters.update(dict.fromkeys(visited, second))
+        return affected
 
     def contextual(self, pos):
-        return self.states.get(pos, AIR).name in (TANKS | PIPES | LIQUIDS)
+        name = self.states.get(pos, AIR).name
+        return name in (TANKS | PIPES | LIQUIDS) or connected.contextual(name)
 
     def tank_textures(self, pos, state):
         def connected(delta):
@@ -111,7 +160,9 @@ class WorldModels:
             up, down = connected(up), connected(tuple(-v for v in up))
             x = 2 if left and right else 3 if left else 1 if right else 0
             y = 1 if up and down else 2 if up else 0 if down else 3
-            results.append((face, x + 4 * y))
+            textures = ('fluid_tank', 'fluid_tank_top', 'fluid_tank_inner', 'creative_fluid_tank')
+            rules = tuple((f'create:block/{name}', f'create:block/{name}_connected', 4, x + 4 * y) for name in textures)
+            results.append((face, rules))
         return tuple(results)
 
     def pipe_fittings(self, pos, state):
