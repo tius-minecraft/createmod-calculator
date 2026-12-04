@@ -10,24 +10,32 @@ import subprocess
 import sys
 import tempfile
 from zipfile import ZipFile
-from math import ceil
 
 import numpy as np
-from PIL import Image, ImageChops
 
 from nbt import load
 import catalog
 from sourcepacks import load_manifests
+from atlas import Atlas
+from kinetics import BlockEntities
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from render_item_model import ItemRenderer, resource, rotation  # noqa: E402
+from render_item_model import ItemRenderer, box_faces, resource, rotation, tint_for  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 PLAYER = HERE.parents[1] / "src/assets/ponder-web"
 SCENES = ("shaft/relay", "shaft/encasing", "cog/small", "cog/large", "cog/speedup", "cog/encasing")
-TILE = 66
-COLUMNS = 8
+FACE_FRAMES = {side: (np.subtract(points[1], points[0]), np.subtract(points[3], points[0]))
+               for side, (points, _) in box_faces((0, 0, 0), (1, 1, 1)).items()}
+FACE_NORMALS = {side: np.cross(down, right) for side, (right, down) in FACE_FRAMES.items()}
+CONNECTED_TANK_TEXTURES = {f'create:block/{name}' for name in ('fluid_tank', 'fluid_tank_top', 'fluid_tank_inner', 'creative_fluid_tank')}
 IGNORE = {"minecraft:air", "minecraft:structure_void", "minecraft:cave_air", "minecraft:barrier",
           "create:crushing_wheel_controller", "create:water_wheel_structure"}
+
+
+def atlas_uv(uv, rect):
+    x, y, w, h = rect
+    texel = np.asarray(uv) / 16 * (w, h)
+    return np.clip(texel, (0.001, .001), (w - .001, h - .001)) + (x, y)
 
 
 def method(source, name):
@@ -65,15 +73,13 @@ def record(root, identifiers, structures):
 
 
 class Assets:
-    def __init__(self, base, jar, tile=TILE, columns=COLUMNS):
+    def __init__(self, base, jar):
         self.base = base
         self.jar = jar
         self.renderer = ItemRenderer(self.read)
         self.meshes = []
-        self.textures = {}
-        self.texture_images = {}
-        self.tile = tile
-        self.columns = columns
+        self.sprites = Atlas(self.read, self.renderer.texture)
+        self.materials = {}
 
     @lru_cache(maxsize=None)
     def read(self, path):
@@ -92,25 +98,51 @@ class Assets:
         source = self.read(f"assets/{ns}/blockstates/{block}.json")
         return json.loads(source) if source else {}
 
-    def surfaces(self, model):
+    def surfaces(self, model, faces=False):
         if model.get("children"):
             for child in model["children"].values():
                 parent = self.renderer.model(child["parent"]) if "parent" in child else {}
                 textures = {**model.get("textures", {}), **parent.get("textures", {}), **child.get("textures", {})}
-                yield from self.surfaces({**parent, **child, "textures": textures})
+                yield from self.surfaces({**parent, **child, "textures": textures}, faces)
         elif model.get("elements") or model.get("loader", "").endswith(":obj"):
-            yield from self.renderer.model_surfaces(model)
+            if not faces:
+                yield from self.renderer.model_surfaces(model)
+            elif model.get('loader', '').endswith(':obj'):
+                for surface in self.renderer.model_surfaces(model):
+                    yield (*surface, None, None)
+            else:
+                for points, uv, texture, shade, tinted, triangle, side, cull in self.renderer.element_surfaces(model, with_face=True):
+                    yield points, uv, self.renderer.resolve(texture, model.get('textures', {})), shade, tinted, triangle, side, cull
+
+    def variant_mesh(self, variant, tint=None, connected=()):
+        return self.model(variant['model'], variant.get('x', 0), variant.get('y', 0), uvlock=variant.get('uvlock', False),
+                          tint=tint, connected=connected)
 
     @lru_cache(maxsize=None)
-    def model(self, name, x=0, y=0, recenter=False):
+    def model(self, name, x=0, y=0, recenter=False, uvlock=False, tint=None, connected=()):
         model = self.renderer.model(name)
         matrix = rotation("y", -y) @ rotation("x", -x)
         vertices = []
-        for points, uv, texture, shaded, _, triangle in self.surfaces(model):
-            image = self.renderer.texture(texture) if texture else None
-            if image is None:
-                raise ValueError(f"Missing texture for {name}: {texture}")
-            tile = self.textures.setdefault(texture, len(self.textures))
+        meshes_sprites = set()
+        contexts = dict(connected)
+        for points, uv, texture, shaded, tinted, triangle, side, cull in self.surfaces(model, faces=True):
+            if side:
+                normal = matrix @ FACE_NORMALS[side]
+                world_side = max(FACE_NORMALS, key=lambda d: np.dot(normal, FACE_NORMALS[d]))
+                if uvlock:
+                    old = np.array(FACE_FRAMES[side]) @ matrix.T
+                    uv = (uv - 8) @ (old @ np.array(FACE_FRAMES[world_side]).T) + 8
+            if cull and contexts.get(world_side) == -1:
+                continue
+            tile = contexts.get(world_side) if side else None
+            if tile is not None and tile >= 0 and texture in CONNECTED_TANK_TEXTURES:
+                texture += '_connected'
+            else:
+                tile = None
+            rect = self.sprites.sprite(texture, tint if tinted else None, tile) if texture else None
+            if rect is None:
+                continue
+            meshes_sprites.add(rect)
             xyz = points / 16 - ([1, 5.75 / 16, 5.75 / 16] if recenter else .5)
             xyz = xyz @ matrix.T
             a, b = xyz[1] - xyz[0], xyz[-1] - xyz[0]
@@ -119,13 +151,15 @@ class Assets:
             if not length:
                 continue
             normal /= length
-            uvs = np.clip(uv, 0, 16) / 16 * (self.tile - 3) + 1.5
-            uvs += [tile % self.columns * self.tile, tile // self.columns * self.tile]
+            uvs = atlas_uv(uv, rect)
             for i in ((0, 1, 2) if triangle else (0, 1, 2, 0, 2, 3)):
                 vertices.extend(round(float(n), 5) for n in (*xyz[i], *uvs[i], *normal))
         if not vertices:
             raise ValueError(f"No mesh in {name}")
         self.meshes.append(vertices)
+        if len(meshes_sprites) == 1 and '/belt/' in name:
+            _, o, _, h = next(iter(meshes_sprites))
+            self.materials[len(self.meshes) - 1] = {'scroll': [o, h]}
         return len(self.meshes) - 1
 
     def variant(self, name, properties):
@@ -135,9 +169,9 @@ class Assets:
                 return value[0] if isinstance(value, list) else value
         raise ValueError(f"No blockstate variants for {name} {properties}")
 
-    def parts(self, name, properties):
+    def parts(self, name, properties, tint=None, connected=()):
         variant = self.variant(name, properties)
-        body = self.model(variant["model"], variant.get("x", 0), variant.get("y", 0))
+        body = self.variant_mesh(variant, tint, connected)
         axis = properties.get("axis", "")
         result = {"body": [body], "spin": [], "dial": [], "axis": axis, "cog": name == "create:large_cogwheel", "item": name}
 
@@ -157,50 +191,53 @@ class Assets:
             result["spin"] = [
                 self.model("create:block/shaft_half", *angles)
                 for enabled, angles in (
-                    (properties.get("top_shaft"), ((90, 90) if axis == "x" else (90, 0) if axis == "y" else (0, 0))),
-                    (properties.get("bottom_shaft"), ((90, 270) if axis == "x" else (270, 0) if axis == "y" else (0, 180))),
+                    (properties.get("top_shaft"), {'x': (0, -90), 'y': (90, 0), 'z': (0, 0)}[axis]),
+                    (properties.get("bottom_shaft"), {'x': (0, 90), 'y': (-90, 0), 'z': (0, 180)}[axis]),
                 ) if enabled == "true"
             ]
-        elif name == "create:speedometer":
-            axis = "x" if properties["axis_along_first"] == "true" else "z"
-            angles = [-90, 90] if axis == "x" else [0, 180]
+        elif name in ("create:speedometer", "create:stressometer"):
+            facing = properties.get('facing', 'up')
+            first = properties.get('axis_along_first') == 'true'
+            direction = 'x' if facing in ('east', 'west') else 'z' if facing in ('north', 'south') else 'y'
+            axis = {'x': ('y', 'z'), 'y': ('x', 'z'), 'z': ('x', 'y')}[direction][not first]
+            angles = ([-90, 90] if axis == 'x' else [0, 180]) if direction == 'y' else [
+                {'west': 0, 'north': 270, 'east': 180, 'south': 90}[facing]]
             result["axis"] = axis
             result["spin"] = [shaft(axis)]
             result["dial"] = [[self.model("create:block/gauge/dial", recenter=True), y] for y in angles]
-            result["body"].extend(self.model("create:block/gauge/speedometer/head", 0, y) for y in angles)
+            result["body"].extend(self.model(f"create:block/gauge/{name.split(':')[1]}/head", 0, y) for y in angles)
         return result
 
     @lru_cache(maxsize=None)
-    def fluid(self, name, level):
+    def fluid(self, name, level, heights=(), sides=()):
         ns, kind = resource(name)
         location = f'{ns}:block/{kind}_still' if ns == 'minecraft' else f'{ns}:fluid/{kind}_still'
-        image = self.renderer.texture(location)
-        if image is None:
+        if heights and max(heights) - min(heights) > .025:
+            location = location.replace('_still', '_flow')
+        rect = self.sprites.sprite(location, (63, 118, 228) if name == 'minecraft:water' else None, stacked=True)
+        if rect is None:
             return None
-        image = image.crop((0, 0, image.width, image.width))
-        if name == 'minecraft:water':
-            alpha = image.getchannel('A')
-            image = ImageChops.multiply(image, Image.new('RGBA', image.size, (63, 118, 228, 255)))
-            image.putalpha(alpha)
-        self.texture_images[location] = image
-        tile = self.textures.setdefault(location, len(self.textures))
-        uv = [tile % self.columns * self.tile + 1.5, tile // self.columns * self.tile + 1.5]
-        top = .5 - ((level % 8 + 1) / 9 if level < 8 else 0)
+        height = (8 - level) / 9 if 0 <= level < 8 else 1
+        top = [h - .5 for h in heights] if heights else [height - .5] * 4
         points = [(-.5, -.5, -.5), (.5, -.5, -.5), (.5, -.5, .5), (-.5, -.5, .5),
-                  (-.5, top, -.5), (.5, top, -.5), (.5, top, .5), (-.5, top, .5)]
+                  (-.5, top[0], -.5), (.5, top[1], -.5), (.5, top[2], .5), (-.5, top[3], .5)]
         faces = [(0, 1, 2, 3), (7, 6, 5, 4), (4, 5, 1, 0), (5, 6, 2, 1), (6, 7, 3, 2), (7, 4, 0, 3)]
         normals = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0)]
-        texture = [(uv[0] + x * (self.tile - 3), uv[1] + y * (self.tile - 3)) for x, y in [(0, 0), (1, 0), (1, 1), (0, 1)]]
-        self.meshes.append([p for face, normal in zip(faces, normals) for i in (0, 1, 2, 0, 2, 3)
-                            for p in (*points[face[i]], *texture[i], *normal)])
+        frames = self.sprites.animations.get(rect)
+        frame_rect = (*rect[:2], *frames[:2]) if frames else rect
+        texture = atlas_uv([[0, 0], [16, 0], [16, 16], [0, 16]], frame_rect)
+        directions = ('down', 'up', 'north', 'east', 'south', 'west')
+        self.meshes.append([p for side, face, normal in zip(directions, faces, normals) if not heights or side in sides
+                            for i in (0, 1, 2, 0, 2, 3)
+                            for p in (*points[face[i]], *map(float, texture[i]), *normal)])
+        self.materials[len(self.meshes) - 1] = {'translucent': name == 'minecraft:water', 'frames': frames}
         return len(self.meshes) - 1
 
     @lru_cache(maxsize=None)
     def cuboids(self, texture, boxes, y_rotation=0, origin=(8, 8, 8), invert_y=False):
         """Build the six-face UV layout used by vanilla entity and block-entity cuboids."""
         width, height = self.renderer.texture(texture).size
-        tile = self.textures.setdefault(texture, len(self.textures))
-        uv_origin = np.array([tile % self.columns, tile // self.columns]) * self.tile + 1.5
+        rect = self.sprites.sprite(texture)
         base_matrix = rotation('y', y_rotation) @ np.diag([1, -1 if invert_y else 1, 1])
         vertices = []
         for corner, size, uv, pivot, angles in boxes:
@@ -219,23 +256,65 @@ class Assets:
                      ((4, 5, 6, 7), (u+2*d+w, v+d, u+2*d+2*w, v+d+h), (0, 0, 1))]
             for indices, (u1, v1, u2, v2), normal in faces:
                 tex = np.array([(u2, v1), (u1, v1), (u1, v2), (u2, v2)]) / [width, height]
-                tex = tex * (self.tile - 3) + uv_origin
+                tex = atlas_uv(tex * 16, rect)
                 transformed = base_matrix @ matrix @ normal
                 for i in (0, 1, 2, 0, 2, 3):
                     vertices.extend(round(float(n), 5) for n in (*points[indices[i]], *tex[i], *transformed))
         self.meshes.append(vertices)
         return len(self.meshes) - 1
 
+    @lru_cache(maxsize=None)
+    def item(self, name):
+        namespace, local = resource(name)
+        identifier = f'{namespace}:item/{local}'
+        model = self.renderer.model(identifier)
+        if model.get('elements') or model.get('children') or model.get('loader', '').endswith(':obj'):
+            try:
+                mesh = self.model(identifier)
+            except ValueError:
+                return None
+            factor = model.get('display', {}).get('ground', {}).get('scale', (.25, .25, .25))
+            contents = self.meshes[mesh]
+            self.meshes.append([round(value * factor[i % 8], 5) if i % 8 < 3 else value for i, value in enumerate(contents)])
+            return len(self.meshes) - 1, False
+        vertices = []
+
+        def quad(points, uv, normal, rect):
+            texture_coordinates = atlas_uv(uv, rect)
+            for i in (0, 1, 2, 0, 2, 3):
+                vertices.extend(round(float(v), 5) for v in (*points[i], *texture_coordinates[i], *normal))
+
+        for layer in sorted(key for key in model.get('textures', {}) if key.startswith('layer')):
+            texture = self.renderer.resolve('#' + layer, model['textures'])
+            if not texture:
+                continue
+            rect = self.sprites.sprite(texture, tint_for(name))
+            if rect is None:
+                continue
+            _, _, width, height = rect
+            depth = (1 + int(layer[5:]) / 16) / 64
+            for normal in (-1, 1):
+                face = [(-.25, .25, depth * normal), (.25, .25, depth * normal),
+                        (.25, -.25, depth * normal), (-.25, -.25, depth * normal)]
+                quad(face, ((0, 0), (16, 0), (16, 16), (0, 16)), (0, 0, normal), rect)
+            image = np.asarray(self.renderer.texture(texture))[:height, :width, 3] > 127
+            padded = np.pad(image, 1)
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                neighbor = padded[1 + dy:1 + dy + height, 1 + dx:1 + dx + width]
+                for y, x in zip(*np.nonzero(image & ~neighbor)):
+                    left, right = ((x + max(0, dx), x + max(0, dx)) if dx else (x, x + 1))
+                    top, bottom = ((y + max(0, dy), y + max(0, dy)) if dy else (y, y + 1))
+                    a = (left / width * .5 - .25, .25 - top / height * .5)
+                    b = (right / width * .5 - .25, .25 - bottom / height * .5)
+                    uv = ((x + .5) * 16 / width, (y + .5) * 16 / height)
+                    quad(((*a, -depth), (*b, -depth), (*b, depth), (*a, depth)), (uv,) * 4, (dx, -dy, 0), rect)
+        if not vertices:
+            return None
+        self.meshes.append(vertices)
+        return len(self.meshes) - 1, True
+
     def atlas(self, path):
-        tile_size, columns = self.tile, self.columns
-        atlas = Image.new("RGBA", (columns * tile_size, max(1, ceil(len(self.textures) / columns)) * tile_size))
-        for texture, tile in self.textures.items():
-            image = self.texture_images.get(texture) or self.renderer.texture(texture)
-            if image.height > image.width and self.read('assets/{}/textures/{}.png.mcmeta'.format(*resource(texture))):
-                image = image.crop((0, 0, image.width, image.width))
-            image = image.resize((tile_size - 2, tile_size - 2), Image.Resampling.NEAREST)
-            atlas.paste(image, (tile % columns * tile_size + 1, tile // columns * tile_size + 1))
-        atlas.save(path, optimize=True)
+        self.sprites.write(path)
 
 
 def int_vector(value):
@@ -250,7 +329,7 @@ def decode(value):
     return b64decode(value).decode()
 
 
-def export_scenes(log, worlds, assets, translations):
+def export_scenes(log, worlds, assets, translations, block_entities):
     scenes = []
     for line in log.splitlines():
         op, time, *args = line.split("\t")
@@ -330,7 +409,8 @@ def export_scenes(log, worlds, assets, translations):
                         props.update(field.split("=", 1) for field in fields.split(",") if field)
                     block_states[pos] = {"Name": name, "Properties": props}
                     scene["actions"].append({"op": "block", "tick": tick, "pos": pos,
-                                             "model": assets.parts(name, props), "resetSpeed": name != previous})
+                                             "model": assets.parts(name, props),
+                                             "resetSpeed": not block_entities.keeps_data(previous, name)})
                     if particles == "true":
                         scene["actions"].append({"op": "effect", "tick": tick, "pos": pos, "effect": "debris"})
                 continue
@@ -355,7 +435,7 @@ def main():
     log = record(args.create_checkout, identifiers, list(worlds.values())) if identifiers else ''
     args.out.mkdir(parents=True, exist_ok=True)
     if args.out.resolve() != PLAYER:
-        for name in ("index.html", "viewer.html", "viewer-v3.html", "player.js", "scene.js", "renderer.js", "navigation.js", "motion.js"):
+        for name in ("index.html", "viewer.html", "viewer-v3.html", "viewer-v4.html", "player.js", "scene.js", "renderer.js", "navigation.js", "motion.js"):
             shutil.copyfile(PLAYER / name, args.out / name)
         shutil.copyfile(PLAYER.parent / "fonts/minecraft.otf", args.out / "minecraft.otf")
         style = (PLAYER / "player.css").read_text().replace("../fonts/minecraft.otf", "./minecraft.otf")
@@ -366,7 +446,8 @@ def main():
         for root in packs['resources']:
             for translation in root.glob('assets/*/lang/en_us.json'):
                 language.update(json.loads(translation.read_text()))
-        scenes = export_scenes(log, worlds, assets, language)
+        block_entities = BlockEntities(args.create_checkout)
+        scenes = export_scenes(log, worlds, assets, language, block_entities)
         assets.atlas(args.out / "textures.png")
         if args.out.resolve() == PLAYER:
             icon = assets.renderer.render("create:item/goggles", 96, "create:goggles")
@@ -378,7 +459,7 @@ def main():
         sources = [entry for scene_id, entry in entries.items() if scene_id not in animated]
         if sources:
             from motion import write
-            motion = write(args.create_checkout, roots, args.out, sources, Assets(roots, jar, tile=18, columns=64), IGNORE, language, packs)
+            motion = write(args.create_checkout, roots, args.out, sources, Assets(roots, jar), IGNORE, language, packs, block_entities)
         else:
             motion = {}
         catalog.write(args.create_checkout, roots, jar, args.out, PLAYER, Assets, IGNORE, language,

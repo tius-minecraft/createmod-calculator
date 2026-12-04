@@ -1,7 +1,7 @@
-import { installNavigation } from './navigation.js?v=3';
-import { Renderer } from './renderer.js?v=3';
-import { add, chapters, clamp, sample, seconds } from './scene.js?v=3';
-import { sampleMotion } from './motion.js?v=3';
+import { installNavigation } from './navigation.js?v=4';
+import { Renderer } from './renderer.js?v=4';
+import { add, chapters, clamp, sample, seconds } from './scene.js?v=4';
+import { sampleMotion } from './motion.js?v=4';
 
 const byId = id => document.getElementById(id);
 const viewport = byId('viewport'), toggle = byId('toggle');
@@ -24,12 +24,12 @@ function image(source) {
   return new Promise((resolve, reject) => {
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Ponder textures could not be loaded.'));
-    img.src = source + '?v=3';
+    img.src = source + '?v=4';
   });
 }
 
 async function json(path) {
-  const response = await fetch(path + '?v=3');
+  const response = await fetch(path + '?v=4');
   if (!response.ok) throw new Error('Ponder data could not be loaded.');
   return response.json();
 }
@@ -75,7 +75,7 @@ function loadMotion(file) {
   motionRequest ??= Promise.all([json('./motion/models.json'), image('./motion/textures.png')])
     .then(([pack, texture]) => {
       if (pack.format !== 1) throw new Error('Unsupported motion model pack.');
-      return { models: pack.models, renderer: new Renderer(byId('motion-world'), pack.meshes, texture, pack.tileSize) };
+      return { models: pack.models, renderer: new Renderer(byId('motion-world'), pack.meshes, texture, pack.materials) };
     }).catch(error => { motionRequest = undefined; throw error; });
   return Promise.all([motionRequest, json('./motion/' + file)]);
 }
@@ -278,7 +278,7 @@ function annotate(frame) {
         const icon = document.createElement('span');
         const { image, columns, rows } = catalog.iconAtlas;
         icon.className = 'control-item';
-        icon.style.backgroundImage = `url("${image}?v=3")`;
+        icon.style.backgroundImage = `url("${image}?v=4")`;
         icon.style.backgroundSize = columns * 20 + 'px ' + rows * 20 + 'px';
         icon.style.backgroundPosition = -sprite % columns * 20 + 'px ' + -Math.floor(sprite / columns) * 20 + 'px';
         box.prepend(icon);

@@ -1,4 +1,4 @@
-import { add, clamp, scale } from './scene.js?v=3';
+import { add, clamp, scale } from './scene.js?v=4';
 
 const zero = [0, 0, 0];
 const key = point => point.join(',');
@@ -125,7 +125,7 @@ export function sampleMotion(scene, tick, models) {
         if (!block) break;
         block.model = action.model;
         if (action.resetSpeed) {
-          block.speed = 0;
+          block.speed = action.speed ?? 0;
           block.parts = {};
           block.data = {};
           delete block.fluid;
@@ -193,7 +193,7 @@ export function sampleMotion(scene, tick, models) {
             sprite.updated = action.tick;
             if (action.velocity) sprite.velocity = action.velocity;
           }
-          if (action.item) sprite.item = action.item;
+          if (action.item) Object.assign(sprite, { item: action.item, meshes: action.meshes, flat: action.flat });
           for (const field of ['yaw', 'pitch', 'conductor', 'flap']) {
             if (action[field] !== undefined) sprite[field] = action[field];
           }

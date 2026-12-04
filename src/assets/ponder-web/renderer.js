@@ -1,4 +1,4 @@
-import { add, clamp, scale } from './scene.js?v=3';
+import { add, clamp, scale } from './scene.js?v=4';
 
 const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const negate = a => scale(a, -1);
@@ -43,8 +43,7 @@ uniform mat3 model;
 uniform vec3 offset;
 uniform vec3 center;
 uniform vec2 zoom;
-uniform mediump vec2 textureSize;
-varying vec2 tileUv;
+varying UV_PRECISION vec2 tileUv;
 varying float light;
 varying float facing;
 
@@ -52,33 +51,37 @@ void main() {
   vec3 world = model * position + offset;
   vec3 view = camera * (world - center);
   gl_Position = vec4(view.x * zoom.x, -view.y * zoom.y, -view.z * .035, 1.);
-  vec3 direction = model * normal;
+  vec3 direction = normalize(model * normal);
   light = .66 + .34 * max(0., dot(direction, normalize(vec3(-.5, 1., .48))));
   facing = (camera * direction).z;
-  tileUv = uv / textureSize;
+  tileUv = uv;
 }`;
 
 const frag = `
 precision mediump float;
 uniform sampler2D atlas;
 uniform float opacity;
-uniform vec2 textureSize;
-uniform float tileSize;
+uniform UV_PRECISION vec2 textureSize;
+uniform UV_PRECISION vec2 scrollArea;
+uniform UV_PRECISION vec2 frameOffset;
 uniform float scroll;
-varying vec2 tileUv;
+uniform float translucent;
+varying UV_PRECISION vec2 tileUv;
 varying float light;
 varying float facing;
 void main() {
-  vec2 pixel = tileUv * textureSize;
-  if (scroll != 0. && tileSize > 3.) {
-    float v = mod(pixel.y, tileSize);
-    pixel.y += mod(v - 1.5 + scroll * (tileSize - 3.), tileSize - 3.) + 1.5 - v;
+  UV_PRECISION vec2 pixel = tileUv;
+  if (scroll != 0. && scrollArea.y > 0.) {
+    pixel.y = scrollArea.x + mod(pixel.y - scrollArea.x + scroll * scrollArea.y, scrollArea.y);
   }
-  vec4 color = texture2D(atlas, pixel / textureSize);
-  if (facing < 0. || color.a < .5) discard;
-  float noise = fract(dot(mod(gl_FragCoord.xy, 4.), vec2(.625, .4375)));
-  if (opacity <= noise) discard;
-  gl_FragColor = vec4(color.rgb * light, 1.);
+  vec4 color = texture2D(atlas, (pixel + frameOffset) / textureSize);
+  if (opacity <= 0. || facing < -.0001 || color.a < (translucent > 0. ? .01 : .1)) discard;
+  float brightness = light * mix(.55, 1., clamp(opacity, 0., 1.));
+  if (translucent > 0.) {
+    gl_FragColor = vec4(color.rgb * brightness, color.a);
+    return;
+  }
+  gl_FragColor = vec4(color.rgb * brightness, 1.);
 }`;
 
 function compile(gl, program, type, source) {
@@ -91,19 +94,22 @@ function compile(gl, program, type, source) {
 }
 
 export class Renderer {
-  constructor(canvas, meshes, texture, tileSize = 0) {
+  constructor(canvas, meshes, texture, materials = {}) {
     const gl = canvas.getContext('webgl', { alpha: true, antialias: true });
     if (!gl) throw new Error('Ponder needs WebGL.');
     this.canvas = canvas;
     this.gl = gl;
+    this.materials = materials;
 
     const program = gl.createProgram();
-    compile(gl, program, gl.VERTEX_SHADER, vert);
-    compile(gl, program, gl.FRAGMENT_SHADER, frag);
+    const precision = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision ? 'highp' : 'mediump';
+    compile(gl, program, gl.VERTEX_SHADER, vert.replaceAll('UV_PRECISION', precision));
+    compile(gl, program, gl.FRAGMENT_SHADER, frag.replaceAll('UV_PRECISION', precision));
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
-    this.uniform = Object.fromEntries(['camera', 'model', 'offset', 'center', 'zoom', 'textureSize', 'opacity', 'tileSize', 'scroll']
+    this.uniform = Object.fromEntries(['camera', 'model', 'offset', 'center', 'zoom', 'textureSize', 'opacity',
+      'scrollArea', 'frameOffset', 'scroll', 'translucent']
       .map(name => [name, gl.getUniformLocation(program, name)]));
 
     let start = 0;
@@ -126,17 +132,36 @@ export class Renderer {
     for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
     for (const edge of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, edge, gl.CLAMP_TO_EDGE);
     gl.uniform2f(this.uniform.textureSize, texture.width, texture.height);
-    gl.uniform1f(this.uniform.tileSize, tileSize);
     gl.enable(gl.DEPTH_TEST);
     gl.clearColor(0, 0, 0, 0);
   }
 
   drawMesh(index, matrix, offset, scroll = 0) {
+    const material = this.materials[index];
+    if (material?.translucent) {
+      const depth = apply(this.camera, offset)[2];
+      this.translucent.push({ index, matrix, offset, scroll, depth, opacity: this.opacity });
+      return;
+    }
+    this.paintMesh(index, matrix, offset, scroll);
+  }
+
+  paintMesh(index, matrix, offset, scroll) {
     const { gl, uniform } = this;
     const mesh = this.meshes[index];
     if (!mesh) return;
     gl.uniformMatrix3fv(uniform.model, false, matrix);
     gl.uniform3fv(uniform.offset, offset);
+    gl.uniform1f(uniform.opacity, this.opacity);
+    gl.uniform2fv(uniform.scrollArea, this.materials[index]?.scroll ?? [0, 0]);
+    const frames = this.materials[index]?.frames;
+    if (frames) {
+      const [w, h, columns, total, interval] = frames;
+      const frame = Math.floor(this.tick / interval) % total;
+      gl.uniform2f(uniform.frameOffset, frame % columns * w, Math.floor(frame / columns) * h);
+    } else {
+      gl.uniform2f(uniform.frameOffset, 0, 0);
+    }
     gl.uniform1f(uniform.scroll, scroll);
     gl.drawArrays(gl.TRIANGLES, mesh.start, mesh.count);
   }
@@ -159,6 +184,9 @@ export class Renderer {
     gl.uniform3fv(uniform.center, this.center);
     gl.uniform2f(uniform.zoom, 2 * this.scale / Math.max(1, width), 2 * this.scale / Math.max(1, height));
     this.hitboxes = [];
+    this.tick = tick;
+    this.translucent = [];
+    gl.uniform1f(uniform.translucent, 0);
 
     for (const block of frame.blocks) {
       if (block.opacity <= 0) continue;
@@ -171,7 +199,7 @@ export class Renderer {
         offset = add(add(section.origin, section.offset), apply(matrix, add(add(base, block.offset), negate(section.origin))));
         if (section.stabilize) matrix = identity;
       }
-      gl.uniform1f(uniform.opacity, block.opacity);
+      this.opacity = block.opacity;
       if (block.opacity > .5) this.hitboxes.push({ item: block.model.item, matrix, offset });
       for (const mesh of block.model.body) this.drawMesh(mesh, matrix, offset);
 
@@ -180,6 +208,20 @@ export class Renderer {
       const phase = parity % 2 === 0 ? 22.5 : cog ? 11.25 : 0;
       const spin = multiply(matrix, rotate(axis, (tick * block.speed * .3 + phase) % 360));
       for (const mesh of block.model.spin) this.drawMesh(mesh, spin, offset);
+      for (const rotor of block.model.rotors ?? []) {
+        const input = block.input;
+        let sign = 1;
+        if (input && block.model.item === 'create:gearbox') {
+          const alongInput = input.some((value, i) => value && rotor.direction[i]);
+          if (alongInput ? input.some((value, i) => value * rotor.direction[i] < 0)
+            : input.reduce((a, b) => a + b) === rotor.direction.reduce((a, b) => a + b)) sign = -1;
+        }
+        if (input && block.model.powered && !input.every((value, i) => value === rotor.direction[i])) {
+          sign = block.model.item === 'create:clutch' ? 0 : -1;
+        }
+        const phase = block.pos.reduce((sum, value, i) => sum + (rotor.axis === 'xyz'[i] ? 0 : value), 0) % 2 === 0 ? 22.5 : 0;
+        this.drawMesh(rotor.mesh, multiply(matrix, rotate(rotor.axis, sign * tick * block.speed * .3 + phase)), offset);
+      }
       if (block.model.shaft !== undefined) {
         const shaftPhase = parity % 2 === 0 ? 22.5 : 0;
         const shaft = multiply(matrix, rotate(axis, (tick * block.speed * .3 + shaftPhase) % 360));
@@ -193,24 +235,44 @@ export class Renderer {
         this.drawMesh(mesh, needle, add(offset, apply(matrix, pivot)));
       }
       if (block.model.actor) this.drawActor(block, matrix, offset, tick);
-      if (block.fluid?.mesh != null && block.fluid.height > 0) {
-        const { mesh, width, height } = block.fluid;
-        const shape = [width - .18, 0, 0, 0, height, 0, 0, 0, width - .18];
-        const center = [(width - 1) / 2, (height - 1) / 2 + .07, (width - 1) / 2];
-        this.drawMesh(mesh, multiply(matrix, shape), add(offset, apply(matrix, center)));
+      if (block.fluid?.mesh != null) {
+        const { mesh, width, height, dimensions = [width - .18, height, width - .18],
+          center = [(width - 1) / 2, (height - 1) / 2 + .07, (width - 1) / 2] } = block.fluid;
+        const [x, y, z] = dimensions;
+        if (y > 0) {
+          const shape = [x, 0, 0, 0, y, 0, 0, 0, z];
+          this.drawMesh(mesh, multiply(matrix, shape), add(offset, apply(matrix, center)));
+        }
       }
     }
     for (const sprite of frame.sprites ?? []) {
       if (sprite.meshes) this.drawEntity(sprite);
+    }
+    if (this.translucent.length) {
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.uniform1f(uniform.translucent, 1);
+      for (const draw of this.translucent.sort((a, b) => a.depth - b.depth)) {
+        this.opacity = draw.opacity;
+        this.paintMesh(draw.index, draw.matrix, draw.offset, draw.scroll);
+      }
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
     }
   }
 
   drawEntity(sprite) {
     const { meshes, point, age, yaw, group } = sprite;
     const turn = rotate('y', yaw);
-    const opacity = sprite.fade ? clamp(age / sprite.fade) : 1;
-    this.gl.uniform1f(this.uniform.opacity, opacity);
-    if (group === 'parrot') {
+    this.opacity = sprite.fade ? clamp(age / sprite.fade) : 1;
+    if (sprite.item) {
+      const onBelt = group.startsWith('createItemOnBelt');
+      const angle = onBelt ? (sprite.id * 57) % 360 : age * 2.86;
+      const orientation = multiply(rotate('y', angle), onBelt && sprite.flat ? rotate('x', 90) : identity);
+      const height = onBelt ? sprite.flat ? .12 : .15 : .1 + Math.sin(age / 10) * .075;
+      this.drawMesh(meshes[0], orientation, add(point, [0, height, 0]));
+    } else if (group === 'parrot') {
       this.drawMesh(meshes[0], turn, point);
       for (const side of [-1, 1]) {
         const flap = sprite.flap || age < sprite.fade ? Math.sin(age * .6) * 50 : 6;
@@ -241,6 +303,9 @@ export class Renderer {
     if (type === 'belt') {
       meshes.forEach((mesh, i) => this.drawMesh(mesh, matrix, position,
         ((tick * block.speed / 504 + i * .5) % 1) * .5));
+    } else if (type === 'fan') {
+      const rpm = Math.sign(block.speed) * Math.min(1280, Math.max(80, 5 * Math.abs(block.speed)));
+      render(meshes[0], undefined, rotate(axis, tick * rpm * .3));
     } else if (type === 'packager') {
       const remaining = Math.max(0, (data.animationTicks ?? 0) - (tick - (data.animationStartedAt ?? 0)));
       const inward = data.animationInward;
@@ -275,6 +340,11 @@ export class Renderer {
       const angle = tick * block.speed * .3 * Math.PI / 180;
       const travel = scale(direction, Math.sin(angle) * .2);
       meshes.forEach((mesh, i) => render(mesh, i < 2 ? travel : undefined));
+    } else if (type === 'harvester') {
+      const heading = rotate('y', block.model.actor.angle);
+      const pivot = apply(heading, [0, -.125, .0625]);
+      const blade = multiply(heading, multiply(rotate('x', -tick * block.speed / 20), transpose(heading)));
+      render(meshes[0], add(pivot, negate(apply(blade, pivot))), blade);
     } else {
       for (const mesh of meshes) render(mesh);
     }

@@ -175,7 +175,7 @@ def write(root, base, jar, out, player, assets_class, ignore, language, animated
             scene["motion"] = motion[scene["id"]]
 
     icons = []
-    assets = assets_class(base, jar, tile=18, columns=32)
+    assets = assets_class(base, jar)
     for item, storyboards in components.items():
         key = item if ':' in item else 'create:' + item
         namespace, name = key.split(':', 1)
@@ -219,7 +219,7 @@ def write(root, base, jar, out, player, assets_class, ignore, language, animated
             meshes = []
             for variant in preview_models(assets, name, props):
                 try:
-                    meshes.append(assets.model(variant["model"], variant.get("x", 0), variant.get("y", 0)))
+                    meshes.append(assets.variant_mesh(variant))
                 except (KeyError, ValueError):
                     continue
             if not meshes:

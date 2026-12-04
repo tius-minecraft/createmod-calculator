@@ -366,6 +366,9 @@ class Java:
                                         'getFluidType', 'set', 'setCount'):
                 return value
             if ':' in value and name in ('getDefaultState', 'defaultBlockState', 'withPropertiesOf', 'getAxisState'):
+                if name == 'getAxisState' and value in ('create:fluid_pipe', 'create:encased_fluid_pipe'):
+                    axis = 'xyz'.index(str(args[0]))
+                    return self.runtime.state(value, {face: str(bool(delta[axis])).lower() for face, delta in DIRECTIONS.items()})
                 return self.runtime.state(value, {'axis': str(args[0])} if name == 'getAxisState' else {})
             if name in ('toString', 'getString'):
                 return value
@@ -675,6 +678,8 @@ class Runtime:
         self.entities = {}
         self.missing = set()
         self.nbt = {tuple(block['pos']): block.get('nbt', {}) for block in world['blocks']}
+        self.speeds = {p: fields.get('Speed', 0) for p, fields in self.nbt.items()}
+        self.entity_types = {p: fields.get('id') for p, fields in self.nbt.items()}
         self.title = self.title_id = ''
 
     def emit(self, op, **args):
@@ -694,7 +699,7 @@ class Runtime:
     def schema(self, name):
         return self.assets.properties(name) if self.assets else {}
 
-    def replace(self, selected, change, particles=False):
+    def replace(self, selected, change, particles=False, restore=False):
         for p in sorted(selected):
             previous = self.blocks.get(p, State('minecraft:air', {}))
             state = change(previous)
@@ -702,7 +707,15 @@ class Runtime:
                 self.missing.add('world.blockState')
                 continue
             self.blocks[p] = state
-            self.emit('block', pos=p, state=state, resetSpeed=state.name != previous.name)
+            registry = self.assets.block_entities if self.assets else None
+            compatible = registry.keeps_data(previous.name, state.name, self.entity_types.get(p)) if registry else previous.name == state.name
+            if restore:
+                self.entity_types[p] = self.nbt.get(p, {}).get('id')
+                self.speeds[p] = self.nbt.get(p, {}).get('Speed', 0)
+            elif not compatible:
+                self.entity_types[p] = registry.types.get(state.name) if registry else None
+                self.speeds[p] = 0
+            self.emit('block', pos=p, state=state, resetSpeed=not compatible or restore, speed=self.speeds.get(p, 0))
             if particles:
                 self.emit('effect', effect='debris', pos=p)
 
@@ -789,8 +802,6 @@ class Operations:
             emit('pivot' if name == 'configureCenterOfRotation' else 'stabilize', section=args[0], point=args[1])
         elif name in ('setKineticSpeed', 'multiplyKineticSpeed', 'modifyKineticSpeed'):
             for position in sorted(selection(args[0]) & scene.blocks.keys()):
-                if not hasattr(scene, 'speeds'):
-                    scene.speeds = {p: fields.get('Speed', 0) for p, fields in scene.nbt.items()}
                 start = scene.speeds.get(position, 0)
                 end = args[1] if name == 'setKineticSpeed' else start * args[1] if name == 'multiplyKineticSpeed' else args[1](start)
                 scene.speeds[position] = end
@@ -800,7 +811,7 @@ class Operations:
             selected = selection(args[0])
             if name == 'restoreBlocks':
                 for position in sorted(selected):
-                    scene.replace({position}, lambda _: scene.original.get(position, State('minecraft:air', {})))
+                    scene.replace({position}, lambda _: scene.original.get(position, State('minecraft:air', {})), restore=True)
             elif name == 'destroyBlock':
                 scene.replace(selected, lambda _: State('minecraft:air', {}), True)
             elif name == 'toggleRedstonePower':

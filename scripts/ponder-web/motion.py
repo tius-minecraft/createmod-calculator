@@ -1,22 +1,28 @@
 """Export browser timelines and their shared model pack from Create's original Java source."""
 from functools import lru_cache
 import json
-from pathlib import Path
 import re
 
 from catalog import preview_models
 from nbt import load
 from sourcepacks import schematic
 from storyboard import DIRECTIONS, Helper, Java, Runtime, Source, State
+from render_item_model import tint_for
+from world_models import LIQUIDS, NEIGHBORS, OPPOSITE, TANKS, WorldModels, axis_of
 
 
 ROTATIONS = {'up': (0, 0), 'down': (180, 0), 'north': (90, 0), 'east': (90, 90),
              'south': (90, 180), 'west': (90, 270)}
 HORIZONTAL_ANGLES = {'north': 180, 'south': 0, 'east': 90, 'west': 270}
+PART_FACING = {'up': (90, 0), 'down': (-90, 0), 'north': (0, 180), 'south': (0, 0),
+               'east': (0, -90), 'west': (0, 90)}
+SHAFT_BLOCKS = {'encased_chain_drive', 'adjustable_chain_gearshift', 'sequenced_gearshift', 'mechanical_press', 'deployer',
+                'mechanical_saw', 'mechanical_piston', 'sticky_mechanical_piston', 'rotation_speed_controller',
+                'powered_shaft', 'fluid_valve', 'turntable', 'flywheel'}
 MOVING_MODELS = {
-    'mechanical_pump': ('mechanical_pump/cog',), 'encased_fan': ('encased_fan/propeller',),
-    'mechanical_drill': ('mechanical_drill/head',), 'mechanical_harvester': ('mechanical_harvester/blade',),
-    'hand_crank': ('hand_crank/handle',), 'millstone': ('millstone/inner',),
+    'mechanical_pump': ('mechanical_pump/cog',),
+    'mechanical_drill': ('mechanical_drill/head',),
+    'millstone': ('millstone/inner',),
     'gantry_carriage': ('gantry_carriage/wheels',), 'mechanical_roller': ('mechanical_roller/wheel',),
 }
 ACTORS = {
@@ -32,18 +38,37 @@ ACTORS = {
     'steam_engine': ('steam', ('steam_engine/piston', 'steam_engine/linkage', 'steam_engine/shaft_connector')),
     'spout': ('spout', ('spout/top', 'spout/middle', 'spout/bottom')),
     'mechanical_saw': ('saw', ('mechanical_saw/blade_horizontal_inactive',)),
+    'mechanical_harvester': ('harvester', ('mechanical_harvester/blade',)),
     'analog_lever': ('lever', ('analog_lever/handle', 'analog_lever/indicator')),
+    'encased_fan': ('fan', ('encased_fan/propeller',)),
 }
 
 
+def kinetic_axis(properties, facing):
+    axis = axis_of(facing)
+    if 'axis_along_first' in properties:
+        axes = [other for other in 'xyz' if other != axis]
+        return axes[properties['axis_along_first'] != 'true']
+    return properties.get('axis', axis)
+
+
+def tint_for_state(name, properties):
+    if name == 'minecraft:redstone_wire':
+        power = int(properties.get('power', '0')) / 15
+        return (int(255 * (power * .6 + (.4 if power else .3))), int(255 * max(0, power * power * .7 - .5)), 0)
+    color = tint_for(name)
+    return None if color == (255, 255, 255) else color
+
+
 class Models:
-    def __init__(self, assets, ignored):
+    def __init__(self, assets, ignored, block_entities):
         self.assets = assets
         self.ignored = ignored
+        self.block_entities = block_entities
         self.values = []
 
-    def resolve(self, state):
-        return self.index(state.name, tuple(sorted(state.props.items())))
+    def resolve(self, state, connected=(), fittings=(), fluid=()):
+        return self.index(state.name, tuple(sorted(state.props.items())), connected, fittings, fluid)
 
     @lru_cache(maxsize=None)
     def properties(self, name):
@@ -68,10 +93,12 @@ class Models:
                 ordered[key] = tuple(sorted(options, key=int))
             else:
                 ordered[key] = tuple(sorted(options))
+        if name == 'minecraft:redstone_wire':
+            ordered['power'] = tuple(str(value) for value in range(16))
         return ordered
 
     @lru_cache(maxsize=None)
-    def index(self, name, fields):
+    def index(self, name, fields, connected=(), fittings=(), fluid=()):
         if name in self.ignored:
             return None
         properties = dict(fields)
@@ -83,38 +110,76 @@ class Models:
                                'spin': [], 'dial': [], 'axis': ''})
         if name == 'create:belt':
             return self.store(self.belt(properties))
-        if name in ('minecraft:water', 'minecraft:lava') or block in ('honey', 'chocolate'):
-            fluid = self.liquid(name, fields)
-            if fluid is not None:
-                return self.store({'item': name, 'body': [fluid], 'spin': [], 'dial': [], 'axis': ''})
+        if name in LIQUIDS:
+            mesh = self.assets.fluid(name, int(properties.get('level', '0')), *fluid)
+            if mesh is not None:
+                return self.store({'item': name, 'body': [mesh], 'spin': [], 'dial': [], 'axis': ''})
         try:
-            model = self.assets.parts(name, properties)
+            model = self.assets.parts(name, properties, tint_for_state(name, properties), connected)
         except (ValueError, KeyError):
             model = {'body': [], 'spin': [], 'dial': [], 'axis': ''}
             for variant in preview_models(self.assets, name, properties):
                 try:
-                    model['body'].append(self.assets.model(variant['model'], variant.get('x', 0), variant.get('y', 0)))
+                    model['body'].append(self.assets.variant_mesh(variant, tint_for_state(name, properties), connected))
                 except (ValueError, KeyError):
                     continue
+            if connected and not model['body'] and name in TANKS:
+                # A tank cell surrounded by its controller's other cells may have no exposed faces.
+                return self.store({**model, 'item': name})
         model['item'] = name
         if not name.startswith('create:'):
             return self.store(model) if model['body'] else None
-        axis = properties.get('axis', 'y' if facing in ('up', 'down') else 'x' if facing in ('east', 'west') else 'z')
+        model['body'].extend(self.part('fluid_pipe/' + part, (0, 0)) for part in fittings)
+        axis = kinetic_axis(properties, facing)
         if block in MOVING_MODELS:
-            model['spin'].extend(self.part(path, rotation) for path in MOVING_MODELS[block])
+            model['spin'].extend(self.part(path, PART_FACING[facing] if block in ('mechanical_pump', 'mechanical_drill') else rotation)
+                                 for path in MOVING_MODELS[block])
+            if block == 'mechanical_drill':
+                model['spin'].append(self.part('shaft_half', PART_FACING[OPPOSITE[facing]]))
+            model['axis'] = 'y' if block == 'millstone' else axis
+        if block in SHAFT_BLOCKS:
+            if block == 'mechanical_saw' and facing not in ('up', 'down'):
+                axis = axis_of(facing)
             model['axis'] = axis
+            if not model['spin']:
+                model['spin'].append(self.part('shaft', (0, 0) if axis == 'y' else (90, 90 if axis == 'x' else 0)))
+        if block in ('creative_motor', 'mechanical_bearing', 'windmill_bearing', 'clockwork_bearing', 'mechanical_crafter'):
+            shaft_face = facing if block == 'creative_motor' else OPPOSITE[facing]
+            model['axis'] = axis_of(shaft_face)
+            model['spin'].append(self.part('shaft_half', PART_FACING[shaft_face]))
+        if block in ('gearbox', 'clutch', 'gearshift'):
+            faces = [d for d in DIRECTIONS if (axis_of(d) != axis) == (block == 'gearbox')]
+            model['rotors'] = [{'mesh': self.part('shaft_half', PART_FACING[d]), 'axis': axis_of(d),
+                               'direction': DIRECTIONS[d]} for d in faces]
+            model['powered'] = properties.get('powered') == 'true'
+        if block in ('encased_fan', 'hand_crank'):
+            model['axis'] = axis_of(facing)
+            model['spin'].append(self.part('shaft_half', PART_FACING[OPPOSITE[facing] if block == 'encased_fan' else facing]))
+            if block == 'hand_crank':
+                model['spin'].append(self.part('hand_crank/handle', PART_FACING[OPPOSITE[facing]]))
         if block in ('water_wheel', 'large_water_wheel', 'crushing_wheel') and properties.get('extension') != 'true':
-            model['spin'].extend(model['body'])
+            wheel = self.part('water_wheel/wheel', ROTATIONS[facing]) if block == 'water_wheel' else None
+            model['spin'].extend([wheel] if wheel is not None else model['body'])
             model['body'] = []
             model['axis'] = axis
         if block in ACTORS:
             kind, parts = ACTORS[block]
             if kind == 'saw' and facing not in ('up', 'down'):
                 parts = ('mechanical_saw/blade_vertical_inactive',)
+            if kind in ('moveDeployer', 'steam', 'saw'):
+                rotation = PART_FACING[facing]
+            if kind == 'rotateBearing':
+                rotation = ROTATIONS[facing]
+            if kind == 'fan':
+                rotation = PART_FACING[OPPOSITE[facing]]
+            if kind == 'harvester':
+                rotation = (0, -HORIZONTAL_ANGLES.get(facing, 0))
             if kind in ('press', 'mixer', 'movePulley', 'spout'):
                 rotation = (0, 0)
             model.update(actor={'type': kind, 'meshes': [self.part(path, rotation) for path in parts],
                                 'axis': axis, 'direction': DIRECTIONS.get(facing, DIRECTIONS['up'])})
+            if kind == 'harvester':
+                model['actor']['angle'] = -rotation[1]
         if block in ('packager', 'repackager'):
             yaw = HORIZONTAL_ANGLES.get(facing, 0)
             model['actor'] = {'type': 'packager', 'direction': DIRECTIONS[facing],
@@ -146,12 +211,8 @@ class Models:
         except (ValueError, KeyError):
             return None
 
-    @lru_cache(maxsize=None)
-    def liquid(self, name, properties):
-        return self.assets.fluid(name, int(dict(properties).get('level', '0')))
-
     def fluid_model(self, name):
-        return self.liquid(name, ())
+        return self.assets.fluid(name, -1)
 
     @lru_cache(maxsize=None)
     def item_mesh(self, name):
@@ -191,9 +252,9 @@ class Models:
         width = 15 if layout in ('left', 'right') else 14
         boxes = [((start, 0, 1), (width, 10, 14), (0, 19), (0, 0, 0), (0, 0, 0)),
                  ((start, 9, 1), (width, 5, 14), (0, 0), (0, 0, 0), (0, 0, 0)),
-                 (((0 if layout == 'left' else 15 if layout == 'right' else 7), 7, 14),
+                 (((0 if layout == 'left' else 15 if layout == 'right' else 7), 7, 15),
                   (1 if width == 15 else 2, 4, 1), (0, 0), (0, 0, 0), (0, 0, 0))]
-        return self.assets.cuboids(texture, tuple(boxes), -HORIZONTAL_ANGLES.get(facing, 0))
+        return self.assets.cuboids(texture, tuple(boxes), -PART_FACING.get(facing, (0, 0))[1])
 
     @lru_cache(maxsize=None)
     def entity(self, kind):
@@ -236,20 +297,28 @@ def convert(entry, program, world, models, translations, ponder):
         method = re.search(r'\bvoid\s+(\w+)\s*\(', file.read_text().splitlines()[int(line) - 1])[1]
     runtime = Runtime(world, models)
     Java(program, owner, runtime).method(method, [runtime, Helper(world['size'])])
+    appearance = WorldModels(models, runtime.original, runtime.nbt)
     cells = sorted(runtime.original.keys() | runtime.blocks.keys())
     index = {pos: i for i, pos in enumerate(cells)}
     blocks = []
     for p in cells:
         state = runtime.original.get(p, State('minecraft:air', {}))
-        model = models.resolve(state)
+        model = appearance.model(p)
         if model is None and state.name not in models.ignored:
             runtime.missing.add('model.' + state.name)
         data = runtime.nbt.get(p, {})
         block = {'pos': p, 'model': model, 'speed': data.get('Speed', 0)}
+        if p in appearance.sources:
+            block['input'] = appearance.sources[p]
         tank = data.get('TankContent', {})
-        if state.name == 'create:fluid_tank' and tank.get('Amount', 0):
-            fluid = models.fluid_model(tank.get('FluidName', 'minecraft:water'))
-            block['fluid'] = {'mesh': fluid, 'height': tank['Amount'] / (8000 * data.get('Size', 1) ** 2), 'width': data.get('Size', 1)}
+        if state.name in TANKS and data.get('Window') and tank.get('Amount', 0):
+            block['fluid'] = tank_fluid(models, data, tank.get('FluidName', 'minecraft:water'), tank['Amount'])
+        if state.name == 'create:glass_fluid_pipe':
+            flow = next((data[d]['Flow']['FluidName'] for d in DIRECTIONS if 'FluidName' in data.get(d, {}).get('Flow', {})), None)
+            if flow:
+                axis = state.props.get('axis', 'y')
+                block['fluid'] = {'mesh': models.fluid_model(flow), 'dimensions': [1 if a == axis else .22 for a in 'xyz'],
+                                  'center': [0, 0, 0]}
         blocks.append(block)
     controls = {'rightClick': 'Right-click', 'leftClick': 'Left-click', 'scroll': 'Scroll'}
     actions = []
@@ -261,7 +330,15 @@ def convert(entry, program, world, models, translations, ponder):
                 continue
         if op['op'] == 'block':
             state = op.pop('state')
-            op['model'] = models.resolve(state)
+            pos = op['pos']
+            affected = {neighbor: appearance.model(neighbor) for dx, dy, dz in NEIGHBORS
+                        if (neighbor := (pos[0] + dx, pos[1] + dy, pos[2] + dz)) != pos and appearance.contextual(neighbor)}
+            appearance.states[pos] = state
+            op['model'] = appearance.model(pos)
+            for neighbor, old in affected.items():
+                updated = appearance.model(neighbor)
+                if updated != old:
+                    actions.append({'op': 'block', 'tick': op['tick'], 'pos': neighbor, 'model': updated})
             if op['model'] is None and state.name not in models.ignored:
                 runtime.missing.add('model.' + state.name)
         if op['op'] == 'control':
@@ -292,9 +369,10 @@ def convert(entry, program, world, models, translations, ponder):
                 original = runtime.nbt.get(p, {})
                 width = original.get('Size', 1)
                 kind = runtime.original.get(p, State('minecraft:air', {})).name
-                if kind in ('create:fluid_tank', 'create:creative_fluid_tank', 'create:basin', 'create:item_drain'):
-                    capacity = (8000 * width ** 2) if kind == 'create:fluid_tank' else 1000
-                    data['fluid'] = {'mesh': models.fluid_model(item), 'height': amount / capacity, 'width': width}
+                if kind in TANKS and original.get('Window'):
+                    data['fluid'] = tank_fluid(models, original, item, amount)
+                elif kind in ('create:basin', 'create:item_drain'):
+                    data['fluid'] = {'mesh': models.fluid_model(item), 'height': min(amount / 1000, 1) * .38, 'width': width}
             data_fields = {'AnimatedSpeed', 'Running', 'RunningTicks', 'Offset', 'ProcessingTicks', 'fluid',
                            'filter', 'displayItem', 'displayText', 'displayColor', 'signal', 'stationFlag', 'controls',
                            'heldBox', 'previouslyUnwrapped', 'animationTicks', 'animationInward'}
@@ -303,16 +381,20 @@ def convert(entry, program, world, models, translations, ponder):
                     data[field] = models.item_mesh(data[field])
             runtime.missing.update('blockData.' + field for field in data if field not in data_fields)
         if op['op'] == 'sprite':
-            if isinstance(op.get('item'), str) and 'package' in op['item']:
-                mesh = models.item_mesh(op['item'])
-                if mesh is not None:
-                    op['meshes'] = [mesh]
+            if isinstance(op.get('item'), str):
+                item = models.assets.item(op['item'])
+                if item is not None:
+                    mesh, flat = item
+                    op.update(meshes=[mesh], flat=flat)
             elif not isinstance(op.get('item'), str):
                 op.pop('item', None)
                 op['meshes'] = models.entity(op['group'])
                 if not op['meshes']:
                     runtime.missing.add('entity.' + op['group'])
                     continue
+        if op['op'] == 'editSprite' and isinstance(op.get('item'), str):
+            item = models.assets.item(op['item'])
+            op.update(meshes=[item[0]] if item else None, flat=bool(item and item[1]))
         try:
             json.dumps(op, allow_nan=False)
         except (ValueError, TypeError):
@@ -327,14 +409,22 @@ def convert(entry, program, world, models, translations, ponder):
             'duration': duration, 'blocks': blocks, 'keyframes': keyframes, 'actions': actions}, sorted(runtime.missing)
 
 
-def write(root, base, out, source_entries, assets, ignored, translations, packs):
+def tank_fluid(models, data, name, amount):
+    width, height = data.get('Size', 1), data.get('Height', 1)
+    fraction = min(amount / (8000 * width ** 2 * height), 1)
+    fill = max(0, height - 9 / 16) * fraction
+    return {'mesh': models.fluid_model(name), 'dimensions': [width - 9 / 64, fill, width - 9 / 64],
+            'center': [(width - 1) / 2, fill / 2 - 3 / 16, (width - 1) / 2]}
+
+
+def write(root, base, out, source_entries, assets, ignored, translations, packs, block_entities):
     if not source_entries:
         return {}
     ponder = root / 'src/main/java/com/simibubi/create/infrastructure/ponder'
     source = Source([ponder / 'scenes', *packs['sources']], packs['registries'])
     motion = out / 'motion'
     motion.mkdir(exist_ok=True, parents=True)
-    models = Models(assets, ignored)
+    models = Models(assets, ignored, block_entities)
     info = {}
     worlds = {}
     for entry in source_entries:
@@ -349,7 +439,7 @@ def write(root, base, out, source_entries, assets, ignored, translations, packs)
             raise ValueError(f'{entry["id"]}: {error}') from error
         info[entry['id']] = {'file': filename, 'limitations': missing}
     assets.atlas(motion / 'textures.png')
-    (motion / 'models.json').write_text(json.dumps({'format': 1, 'meshes': assets.meshes, 'models': models.values, 'tileSize': assets.tile},
+    (motion / 'models.json').write_text(json.dumps({'format': 1, 'meshes': assets.meshes, 'models': models.values, 'materials': assets.materials},
                                                    separators=(',', ':')) + '\n')
     print(f'Exported {len(info)} browser timelines; {sum(not entry["limitations"] for entry in info.values())} have no missing operations or models')
     return info

@@ -4,8 +4,8 @@ import { Component, OnDestroy } from '@angular/core';
   standalone: true,
   template: `
     <main class="workbench">
-      <div class="section-actions"><a class="tool-button" href="assets/ponder-web/viewer-v3.html">Open standalone viewer</a></div>
-      <iframe #viewer src="assets/ponder-web/viewer-v3.html" title="Interactive Create Ponder viewer"
+      <div class="section-actions"><a class="tool-button" href="assets/ponder-web/viewer-v4.html">Open standalone viewer</a></div>
+      <iframe #viewer src="assets/ponder-web/viewer-v4.html" title="Interactive Create Ponder viewer"
         (load)="fit(viewer)"></iframe>
     </main>
   `,

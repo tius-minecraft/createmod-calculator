@@ -136,7 +136,7 @@ class ItemRenderer:
         result.paste(image, ((size - image.width) // 2, (size - image.height) // 2))
         return result
 
-    def element_surfaces(self, model):
+    def element_surfaces(self, model, with_face=False):
         for element in model["elements"]:
             box = box_faces(element["from"], element["to"])
             transform = element.get("rotation")
@@ -153,7 +153,8 @@ class ItemRenderer:
                 u, v, U, V = face.get("uv", default_uv)
                 uv = UV_SQUARE * [U-u, V-v] + [u, v]
                 uv = np.roll(uv, face.get("rotation", 0) // 90, axis=0)
-                yield points, uv, face.get("texture"), element.get("shade", True), face.get("tintindex", -1) >= 0, False
+                surface = (points, uv, face.get("texture"), element.get("shade", True), face.get("tintindex", -1) >= 0, False)
+                yield (*surface, side, face.get('cullface')) if with_face else surface
 
     @lru_cache(maxsize=None)
     def materials(self, location):

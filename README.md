@@ -84,7 +84,7 @@ The recordings were rendered in Minecraft 1.21.1 with Create 6.0.10 and Ponder 1
 
 ### Browser Ponder viewer
 
-The Ponder tab embeds `assets/ponder-web/viewer-v3.html`. Existing viewer links retain their block, scene and timestamp. The browser plays the original Create 6.0.10 storyboards with WebGL, chapter jumps, scrubbing and block inspection. The library follows the in-game categories and registration order. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
+The Ponder tab embeds `assets/ponder-web/viewer-v4.html`. Existing viewer links retain their block, scene and timestamp. The browser plays the original Create 6.0.10 storyboards with WebGL, chapter jumps, scrubbing and block inspection. The library follows the in-game categories and registration order. [Scene registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderScenes.java) · [Category registrations](https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/infrastructure/ponder/AllCreatePonderTags.java).
 
 The offline exporter reads the original Java storyboards, NBT structures, blockstates, models and textures. It converts the storyboard operations into a timeline that the browser can replay at any tick. Install Java 21, Pillow, NumPy and `javalang` for export. Both export and playback work without launching Minecraft.
 
